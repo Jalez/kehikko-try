@@ -3,7 +3,7 @@ import { dirname, basename, join } from 'node:path'
 import { TRY_RECIPE_FILE, WORK_COMMAND, scratchEnv, scratchFolders, type TryRecipe } from 'kehikot-module-protocol'
 
 import { draftRecipe, envOf, planOf, readRecipe, recipeText, viewsAt } from '../engine/recipe.ts'
-import { headRefOf, keptRefOf, remoteFor, remoteForRepo, slugOf, type Change } from '../engine/refs.ts'
+import { BRANCH, TRIED_FOLDER, headRefOf, keptRefOf, remoteFor, remoteForRepo, slugOf, type Change } from '../engine/refs.ts'
 import { BUSY, IDLE, WARM_MOST, changeSaid, warmAfter, type TryState } from '../engine/state.ts'
 import { folderKey, quoted, type Child, type System } from './system.ts'
 
@@ -163,13 +163,20 @@ export class Tries {
     const { system } = this.options
     const top = await this.#top(project)
     const remotes = await this.#remotes(top)
-    const remote = remoteFor(remotes, change.host, change.repo)
-    if (!remote) throw new Error(`${changeSaid(change)} is in ${change.repo}, and this project's folder is not a clone of it.`)
+    let sha: string
+    if (change.local) {
+      /* The space's own branch (2.166.0): as it is in this repository, nothing fetched. */
+      if (!BRANCH.test(change.local.branch)) throw new Error('That is not a branch name.')
+      sha = await this.#git(['rev-parse', '--verify', '--quiet', `refs/heads/${change.local.branch}^{commit}`], top, `There is no branch ${change.local.branch} in ${top}`)
+    } else {
+      const remote = remoteFor(remotes, change.host, change.repo)
+      if (!remote) throw new Error(`${changeSaid(change)} is in ${change.repo}, and this project's folder is not a clone of it.`)
 
-    /* Fetch the head the tracker keeps for the change (forks too), into a ref of our own: no branch moves. */
-    const kept = keptRefOf(change)
-    await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+${headRefOf(change)}:${kept}`], top, `Could not fetch ${changeSaid(change)}`)
-    const sha = await this.#git(['rev-parse', kept], top, 'Could not read the fetched head')
+      /* Fetch the head the tracker keeps for the change (forks too), into a ref of our own: no branch moves. */
+      const kept = keptRefOf(change)
+      await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+${headRefOf(change)}:${kept}`], top, `Could not fetch ${changeSaid(change)}`)
+      sha = await this.#git(['rev-parse', kept], top, 'Could not read the fetched head')
+    }
     if (!this.#live(key, run)) return
 
     /* Its own worktree, detached at that commit. */
@@ -241,7 +248,7 @@ export class Tries {
     const { system } = this.options
     const tried = system
       .folders(shelf)
-      .filter((one) => /^try-(gh|gl)-\d+$/.test(one.name) && one.name !== slug)
+      .filter((one) => TRIED_FOLDER.test(one.name) && one.name !== slug)
       .sort((a, b) => b.at - a.at)
       .map((one) => one.name)
     const { list, dropped } = warmAfter(tried, slug, WARM_MOST)
@@ -274,7 +281,7 @@ export class Tries {
       /* A clone without the history's contents (blobless), kept beside the tries and reused. */
       if (!system.exists(join(dir, '.git'))) {
         system.folder(shelf)
-        await this.#git(['clone', '--quiet', '--filter=blob:none', '--no-checkout', `https://${change.host}/${within.repo}.git`, dir], shelf, `Could not clone ${within.repo}`)
+        await this.#git(['clone', '--quiet', '--filter=blob:none', '--no-checkout', `https://${change.host || 'github.com'}/${within.repo}.git`, dir], shelf, `Could not clone ${within.repo}`)
       }
       await this.#git(['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${within.ref}:refs/kehikot-try/within`], dir, `Could not fetch ${within.repo} ${within.ref}`)
       sha = await this.#git(['rev-parse', 'refs/kehikot-try/within'], dir, 'Could not read it')

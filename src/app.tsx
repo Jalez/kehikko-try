@@ -4,7 +4,7 @@ import { trackerReadingResult, type TrackerRow } from 'kehikot-module-protocol'
 import { ask, follow } from 'kehikot-module-protocol/client'
 import { Cover, coverFor, useServerStanding } from 'kehikot-module-protocol/client/react'
 
-import { changeOf, keyOf, moved, pickOf, type Change, type Choice } from '../engine/refs.ts'
+import { branchTarget, changeOf, keyOf, moved, pickOf, type Change, type Choice } from '../engine/refs.ts'
 import { recipeText } from '../engine/recipe.ts'
 import { BUSY, IDLE, changeSaid, lineSaid, stateSaid, type TryState } from '../engine/state.ts'
 import { HeaderMenus } from '@/components/header-menus'
@@ -99,7 +99,9 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
   const selectionKey = host.selection.join('\n')
   useEffect(() => setChosen(null), [selectionKey])
 
-  const target: Change | null = choice.kind === 'one' ? choice.change : chosen
+  /* Nothing picked, and the space works on a branch (2.166.0): that branch, unless the person chose a change it holds. */
+  const branch = useMemo(() => (choice.kind === 'none' && host.spaceBranch ? branchTarget(host.spaceBranch, host.spaceName) : null), [choice.kind, host.spaceBranch, host.spaceName])
+  const target: Change | null = choice.kind === 'one' ? choice.change : (chosen ?? branch)
   const noTarget =
     choice.kind === 'several' ? 'Several pull or merge requests are picked: choose one below.' : 'Pick one pull or merge request on the kehikko first.'
 
@@ -127,18 +129,21 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
     async (at: number) => {
       const view = state.views[at]
       if (!view) return
-      const answer = await host.openAddress(view.url, { title: `${view.name} · ${tried ? changeSaid(tried) : 'Try it'}`.slice(0, 120) })
+      /* Each view in a slot of its own (protocol 2.166.0): a module that shows pages keeps them side by side. */
+      const answer = await host.openAddress(view.url, { title: `${view.name} · ${tried ? changeSaid(tried) : 'Try it'}`.slice(0, 120), slot: `view-${at}` })
       setSaid(answer?.outcome === 'declined' ? (answer.why || 'Kehikot did not open it.') : null)
     },
     [host, state.views, tried],
   )
 
-  /* The first view opens once a run is up: the person pressed Try to see it. */
+  /* Every view opens once a run is up, each in its own slot: the person pressed Try to see it, all of it at once. */
   const openedFor = useRef<number | null>(null)
   useEffect(() => {
     if (state.phase === 'running' && state.views.length > 0 && openedFor.current !== state.since) {
       openedFor.current = state.since
-      void open(0)
+      void (async () => {
+        for (let at = 0; at < state.views.length; at++) await open(at)
+      })()
     }
   }, [state.phase, state.since, state.views.length, open])
 
@@ -197,7 +202,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
               ) : null}
             </section>
 
-            <Offer choice={choice} chosen={chosen} onChoose={setChosen} />
+            <Offer choice={choice} chosen={chosen} branch={branch} onChoose={setChosen} />
 
             {state.phase === 'running' && state.views.length > 0 ? (
               <section className="flex flex-col gap-1" aria-label="Views">
@@ -264,29 +269,34 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
 }
 
 /** Several picked, or none: say so and offer them, never guess one. */
-function Offer({ choice, chosen, onChoose }: { choice: Choice; chosen: Change | null; onChoose(change: Change): void }) {
+function Offer({ choice, chosen, branch, onChoose }: { choice: Choice; chosen: Change | null; branch: Change | null; onChoose(change: Change | null): void }) {
   if (choice.kind === 'one') return null
+  const nothing = choice.kind === 'none' && choice.issues > 0 ? 'What is picked is not a pull or merge request. ' : 'Nothing is picked. '
   const said =
     choice.kind === 'several'
       ? 'Several pull or merge requests are picked. Choose the one to try:'
-      : choice.offer.length > 0
-        ? `${choice.issues > 0 ? 'What is picked is not a pull or merge request. ' : 'Nothing is picked. '}Choose one this space holds:`
-        : 'Pick one pull or merge request on the kehikko, in any module that lists them.'
+      : branch
+        ? `${nothing}Try tries this space's branch, ${branch.local!.branch}${choice.offer.length > 0 ? ', or choose a change it holds:' : '.'}`
+        : choice.offer.length > 0
+          ? `${nothing}Choose one this space holds:`
+          : 'Pick one pull or merge request on the kehikko, in any module that lists them.'
   return (
     <section className="flex flex-col gap-1" aria-label="Choose a change">
       <p className="text-muted-foreground">{said}</p>
+      {branch && choice.offer.length > 0 ? <Choose change={branch} on={chosen === null} onChoose={() => onChoose(null)} /> : null}
       {choice.offer.slice(0, 12).map((change) => (
-        <Button
-          key={keyOf(change)}
-          size="sm"
-          variant={chosen && keyOf(chosen) === keyOf(change) ? 'secondary' : 'ghost'}
-          aria-pressed={chosen ? keyOf(chosen) === keyOf(change) : false}
-          className="justify-start truncate"
-          onClick={() => onChoose(change)}
-        >
-          {changeSaid(change)}
-        </Button>
+        <Choose key={keyOf(change)} change={change} on={chosen !== null && keyOf(chosen) === keyOf(change)} onChoose={() => onChoose(change)} />
       ))}
     </section>
+  )
+}
+
+/** One change (or the space's branch) to choose: its words cut with an ellipsis where they do not fit, whole in the tooltip. */
+function Choose({ change, on, onChoose }: { change: Change; on: boolean; onChoose(): void }) {
+  const said = changeSaid(change)
+  return (
+    <Button size="sm" variant={on ? 'secondary' : 'ghost'} aria-pressed={on} title={said} className="w-full min-w-0 justify-start" onClick={onChoose} data-choose>
+      <span className="min-w-0 truncate">{said}</span>
+    </Button>
   )
 }

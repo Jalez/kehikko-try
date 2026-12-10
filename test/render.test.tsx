@@ -11,7 +11,7 @@ const row = (ref: string, number: number, kind = 'change') => ({
   ref, tracker: 'github', host: 'github.com', repo: 'Jalez/app', number, kind, state: 'open', title: `Change ${number}`, url: '', labels: [], assignees: [], links: [], readAt: '2026-12-10T00:00:00Z',
 })
 
-function makeHost(selection: string[], rows: unknown[], held: unknown[] = []) {
+function makeHost(selection: string[], rows: unknown[], held: unknown[] = [], spaceBranch: string | null = null) {
   const headers: unknown[][] = []
   const opened: string[] = []
   const host: Host = {
@@ -22,9 +22,11 @@ function makeHost(selection: string[], rows: unknown[], held: unknown[] = []) {
     space: [],
     kehikko: 'main',
     trackerAt: null,
+    spaceBranch,
+    spaceName: 'Auth',
     header: (items: unknown[]) => void headers.push(items),
     request: async (_method: string, params: unknown) => ({ rows: (params as { refs?: unknown }).refs ? rows : held, sources: [], at: '2026-12-10T00:00:00Z' }),
-    openAddress: async (url: string) => (opened.push(url), { outcome: 'shown', why: '' }),
+    openAddress: async (url: string, options?: { slot?: string }) => (opened.push(options?.slot ? `${options.slot} ${url}` : url), { outcome: 'shown', why: '' }),
   } as unknown as Host
   return { host, headers, opened }
 }
@@ -78,17 +80,43 @@ describe('the page', () => {
     expect(page.getByText('#3 Change 3')).toBeTruthy()
   })
 
-  test('running: the first view opens through the host once, and each view has its button', async () => {
+  test('nothing picked and the space works on a branch: Try tries that branch', async () => {
+    const { host, headers } = makeHost([], [], [row('gh#3', 3)], 'space/auth')
+    const { server, posted } = makeServer()
+    const press = { current: (_item: string, _value: unknown): string | void => undefined }
+    const page = render(<Screen host={host} server={server} pressRef={press} />)
+    await settle()
+    expect(page.getByText(/Try tries this space.s branch, space\/auth/)).toBeTruthy()
+    const last = headers.at(-1) as { id: string; disabled?: string | null }[]
+    expect(last.find((one) => one.id === 'try')!.disabled).toBeNull()
+    act(() => void press.current('try', undefined))
+    await settle()
+    expect(posted[0]).toMatchObject({ path: 'api/try', body: { change: { local: { branch: 'space/auth' } } } })
+  })
+
+  test('a long change title is cut with an ellipsis and whole in its tooltip', async () => {
+    const long = { ...row('gh#4', 4), title: 'A title long enough that it never fits in a narrow container at all, however it is drawn' }
+    const { host } = makeHost(['gh#4', 'gh#7'], [long, row('gh#7', 7)])
+    const { server } = makeServer()
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    const button = page.container.querySelector('[data-choose][title^="#4 A title long"]')!
+    expect(button.getAttribute('title')).toBe(`#4 ${long.title}`)
+    expect(button.querySelector('span')!.className).toContain('truncate')
+  })
+
+  test('running: every view opens through the host, each in its own slot, once; each has its button', async () => {
     const { host, opened } = makeHost(['gh#7'], [row('gh#7', 7)])
     const { server, say } = makeServer()
     const page = render(<Screen host={host} server={server} />)
     await settle()
     say({ ...IDLE, phase: 'running', since: 5, change: row('gh#7', 7) as never, sha: 'a'.repeat(40), views: [{ name: 'App', url: 'http://127.0.0.1:5281/' }, { name: 'Alone', url: 'http://127.0.0.1:5282/app' }] })
     await settle()
-    expect(opened).toEqual(['http://127.0.0.1:5281/'])
+    expect(opened).toEqual(['view-0 http://127.0.0.1:5281/', 'view-1 http://127.0.0.1:5282/app'])
     fireEvent.click(page.getByText('Open Alone'))
     await settle()
-    expect(opened).toEqual(['http://127.0.0.1:5281/', 'http://127.0.0.1:5282/app'])
+    expect(opened.at(-1)).toBe('view-1 http://127.0.0.1:5282/app')
+    expect(opened.length).toBe(3)
   })
 
   test('a draft is shown as text with Use this recipe; notes go only on Send', async () => {

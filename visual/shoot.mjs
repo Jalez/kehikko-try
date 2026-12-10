@@ -28,7 +28,7 @@ async function answer(route) {
 
 const SIZES = [380, 280, 200]
 const THEMES = ['light', 'dark']
-const CASES = ['idle', 'several', 'none', 'installing', 'running', 'moved', 'draft', 'failed']
+const CASES = ['idle', 'several', 'none', 'branch', 'installing', 'running', 'moved', 'draft', 'failed']
 
 const browser = await chromium.launch()
 const wrong = []
@@ -46,6 +46,17 @@ try {
         await page.waitForTimeout(150)
         const wide = await page.evaluate(() => document.documentElement.scrollWidth)
         if (wide > width) wrong.push(`${name} ${theme} ${width}: the page is ${wide} px wide`)
+        /* A change's words that do not fit are cut with an ellipsis, and whole in the tooltip. */
+        const cut = await page.evaluate(() =>
+          [...document.querySelectorAll('[data-choose]')].map((button) => {
+            const span = button.querySelector('span')
+            return { ellipsis: span ? getComputedStyle(span).textOverflow === 'ellipsis' : false, tip: button.getAttribute('title') === span?.textContent }
+          }),
+        )
+        for (const one of cut) {
+          if (!one.ellipsis) wrong.push(`${name} ${theme} ${width}: a change's words are not cut with an ellipsis`)
+          if (!one.tip) wrong.push(`${name} ${theme} ${width}: a change has no whole-title tooltip`)
+        }
         for (const error of errors) wrong.push(`${name} ${theme} ${width}: ${error}`)
         await page.screenshot({ path: join(shots, `${name}-${theme}-${width}.png`) })
         await context.close()
