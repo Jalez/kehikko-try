@@ -1,0 +1,44 @@
+import { describe, expect, test } from 'bun:test'
+
+import { DECLARED, ID } from '../manifest.ts'
+import { answer, useTries } from '../doors.ts'
+import { Tries } from '../server/tries.ts'
+import type { System } from '../server/system.ts'
+
+const quiet = { run: async () => ({ code: 0, out: '', err: '' }), now: () => 0, env: {} } as unknown as System
+
+describe('the manifest', () => {
+  test('asks only for what it calls; follows the selection and the tracker', () => {
+    expect(DECLARED.id).toBe(ID)
+    expect(DECLARED.declares?.uses).toEqual(['trackers:read', 'address:open', 'services:read'])
+    expect(DECLARED.reacts).toEqual(['selection', 'tracker'])
+  })
+})
+
+describe('the doors', () => {
+  useTries(new Tries({ system: quiet, queue: async () => null }))
+  const mcp = (body: Record<string, unknown>) => answer('POST', '/mcp', new URLSearchParams(), { jsonrpc: '2.0', id: 1, ...body }, null)
+
+  test('the MCP door only reads', async () => {
+    const listed = (await mcp({ method: 'tools/list' }))!.body as { result: { tools: { name: string }[] } }
+    expect(listed.result.tools.map((one) => one.name)).toEqual(['read_try'])
+    const read = (await mcp({ method: 'tools/call', params: { name: 'read_try', arguments: { project: '/p/app' } } }))!.body as { result: { content: { text: string }[] } }
+    expect(read.result.content[0]!.text).toContain('Nothing has been tried')
+    const start = (await mcp({ method: 'tools/call', params: { name: 'start_try', arguments: {} } }))!.body as { result: { isError: boolean; content: { text: string }[] } }
+    expect(start.result.isError).toBe(true)
+    expect(start.result.content[0]!.text).toContain('only reads')
+  })
+
+  test('every write needs the page’s ticket', async () => {
+    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/seen', '/api/notes']) {
+      const reply = await answer('POST', path, new URLSearchParams(), { project: '/p/app' }, null)
+      expect(reply!.status).toBe(403)
+    }
+  })
+
+  test('state needs an absolute project', async () => {
+    expect((await answer('GET', '/api/state', new URLSearchParams({ project: 'rel' }), null, null))!.status).toBe(400)
+    const ok = await answer('GET', '/api/state', new URLSearchParams({ project: '/p/app', kehikko: 'main' }), null, null)
+    expect((ok!.body as { state: { phase: string } }).state.phase).toBe('idle')
+  })
+})

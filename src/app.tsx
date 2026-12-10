@@ -1,0 +1,292 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+import { trackerReadingResult, type TrackerRow } from 'kehikot-module-protocol'
+import { ask, follow } from 'kehikot-module-protocol/client'
+import { Cover, coverFor, useServerStanding } from 'kehikot-module-protocol/client/react'
+
+import { changeOf, keyOf, moved, pickOf, type Change, type Choice } from '../engine/refs.ts'
+import { recipeText } from '../engine/recipe.ts'
+import { BUSY, IDLE, changeSaid, lineSaid, stateSaid, type TryState } from '../engine/state.ts'
+import { HeaderMenus } from '@/components/header-menus'
+import { Button } from '@/components/ui/button'
+import { headerItems, pressed } from '@/header'
+import { useKehikot, type Host } from '@/wire/use-kehikot'
+
+/**
+ * The page. It follows the change picked on the kehikko (`context.selection`, read through `tracker.get`), declares
+ * the header (Try, Stop, Refresh, Open views), and hears its server's state for this kehikko on `/api/events`. Every
+ * act is the person's press, posted to the server with the page's ticket; a view opens through the host
+ * (`address.open`), in whichever module shows pages.
+ */
+
+/** What the page asks its own server, as a plain object, so a test draws the screen with a made-up one. */
+export interface Server {
+  follow(place: Place, heard: (state: TryState) => void): () => void
+  post(path: string, body: Record<string, unknown>): Promise<string | null>
+}
+
+type Place = { project: string; kehikko: string | null }
+
+export const realServer: Server = {
+  follow(place, heard) {
+    return follow<{ phase?: unknown }>('api/events', (event) => {
+      if (event && typeof event === 'object' && typeof event.phase === 'string') heard(event as unknown as TryState)
+    }, { query: { project: place.project, ...(place.kehikko ? { kehikko: place.kehikko } : {}) }, probe: true })
+  },
+  async post(path, body) {
+    const asked = await ask(path, { body })
+    return asked.ok ? null : asked.error
+  },
+}
+
+/** The picked changes and, when none is, the open changes the space holds, read from the host's tracker reading. */
+function useChoice(host: Host): { choice: Choice; rows: readonly TrackerRow[] } {
+  const [rows, setRows] = useState<readonly TrackerRow[]>([])
+  const [held, setHeld] = useState<readonly TrackerRow[]>([])
+  const { request, selection, space, trackerAt, projectPath } = host
+  const refs = selection.join('\n')
+  useEffect(() => {
+    if (!projectPath) return
+    let current = true
+    const read = async (params: Record<string, unknown>) => {
+      try {
+        const answer = trackerReadingResult.safeParse(await request('tracker.get', params))
+        return answer.success ? answer.data.rows : []
+      } catch {
+        return []
+      }
+    }
+    void (async () => {
+      const picked = refs ? await read({ refs: refs.split('\n').slice(0, 50) }) : []
+      if (!current) return
+      setRows(picked)
+      const changes = picked.filter((row) => row.kind === 'change')
+      setHeld(changes.length === 0 ? await read({ space }) : [])
+    })()
+    return () => {
+      current = false
+    }
+  }, [request, refs, space, trackerAt, projectPath])
+  const choice = useMemo(() => pickOf(selection, rows, held), [selection, rows, held])
+  return { choice, rows: [...rows, ...held] }
+}
+
+export function App() {
+  const pressRef = useRef<(item: string, value: unknown) => string | void>(() => undefined)
+  const host = useKehikot({ onPress: ({ item, value }) => pressRef.current(item, value) })
+  return <Screen host={host} server={realServer} pressRef={pressRef} />
+}
+
+export function Screen({ host, server, pressRef }: { host: Host; server: Server; pressRef?: { current: (item: string, value: unknown) => string | void } }) {
+  const standing = useServerStanding()
+  const cover = coverFor({ ...host, server: standing }, { project: true })
+  const { choice, rows } = useChoice(host)
+  const [state, setState] = useState<TryState>(IDLE)
+  const [chosen, setChosen] = useState<Change | null>(null)
+  const [said, setSaid] = useState<string | null>(null)
+  const [note, setNote] = useState('')
+  const [now, setNow] = useState(() => Date.now())
+  const place = useMemo<Place | null>(() => (host.projectPath ? { project: host.projectPath, kehikko: host.kehikko } : null), [host.projectPath, host.kehikko])
+
+  /* The server's state for this kehikko, as it changes. Leaving closes the stream, and the server stops the run. */
+  useEffect(() => {
+    if (!place) return
+    setState(IDLE)
+    return server.follow(place, setState)
+  }, [server, place])
+
+  /* A pick from the offer holds while the selection stays as it is. */
+  const selectionKey = host.selection.join('\n')
+  useEffect(() => setChosen(null), [selectionKey])
+
+  const target: Change | null = choice.kind === 'one' ? choice.change : chosen
+  const noTarget =
+    choice.kind === 'several' ? 'Several pull or merge requests are picked: choose one below.' : 'Pick one pull or merge request on the kehikko first.'
+
+  /* The tracker read the tried change again: say "New commits" when its head moved. Never restarts. */
+  const tried = state.change
+  const latest = useMemo(() => {
+    if (!tried) return null
+    const row = rows.find((one) => one.kind === 'change' && one.repo === tried.repo && one.number === tried.number && one.host === tried.host)
+    return row ? changeOf(row) : null
+  }, [rows, tried])
+  const hasMoved = Boolean(tried && state.sha && latest && moved({ ...tried, sha: state.sha }, latest))
+  useEffect(() => {
+    if (place && tried && hasMoved !== state.moved) void server.post('api/seen', { ...place, moved: hasMoved })
+  }, [place, tried, hasMoved, state.moved, server])
+
+  /* Seconds in the body while something is busy: a clock for the eye only; the server does nothing on it. */
+  const busy = BUSY.includes(state.phase)
+  useEffect(() => {
+    if (!busy) return
+    const tick = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(tick)
+  }, [busy])
+
+  const open = useCallback(
+    async (at: number) => {
+      const view = state.views[at]
+      if (!view) return
+      const answer = await host.openAddress(view.url, { title: `${view.name} · ${tried ? changeSaid(tried) : 'Try it'}`.slice(0, 120) })
+      setSaid(answer?.outcome === 'declined' ? (answer.why || 'Kehikot did not open it.') : null)
+    },
+    [host, state.views, tried],
+  )
+
+  /* The first view opens once a run is up: the person pressed Try to see it. */
+  const openedFor = useRef<number | null>(null)
+  useEffect(() => {
+    if (state.phase === 'running' && state.views.length > 0 && openedFor.current !== state.since) {
+      openedFor.current = state.since
+      void open(0)
+    }
+  }, [state.phase, state.since, state.views.length, open])
+
+  const act = useCallback(
+    async (path: string, extra: Record<string, unknown> = {}) => {
+      if (!place) return
+      setSaid(await server.post(path, { ...place, ...extra }))
+    },
+    [place, server],
+  )
+
+  const press = useCallback(
+    (item: string, value: unknown): string | void => {
+      const asked = pressed(item, value, state)
+      if (typeof asked === 'string') return asked
+      if (asked.act === 'try') {
+        if (!target) return noTarget
+        void act('api/try', { change: target })
+      } else if (asked.act === 'stop') void act('api/stop')
+      else if (asked.act === 'refresh') {
+        if (!tried) return 'Nothing has been tried yet.'
+        void act('api/try', { change: latest ?? tried })
+      } else void open(asked.at)
+    },
+    [state, target, noTarget, act, tried, latest, open],
+  )
+  if (pressRef) pressRef.current = press
+
+  const items = useMemo(() => headerItems({ state, target, noTarget }), [state, target, noTarget])
+  const { header } = host
+  useEffect(() => header(items), [header, items])
+
+  return (
+    <div className="flex h-full min-w-0 flex-col text-sm" data-try-page>
+      {host.where === 'unhosted' ? (
+        <header className="flex min-h-9 shrink-0 items-center gap-2 border-b px-2">
+          <span className="text-xs font-medium">Try it</span>
+          <HeaderMenus items={items} onPress={({ item, value }) => void press(item, value)} />
+        </header>
+      ) : null}
+      <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">
+        {cover ? (
+          <Cover state={cover} name="Try it" />
+        ) : (
+          <>
+            <section aria-live="polite" className="flex flex-col gap-1">
+              {state.change ? <p className="font-medium break-words">{changeSaid(state.change)}</p> : null}
+              <p className="text-muted-foreground break-words">
+                {stateSaid(state, now) ? `${stateSaid(state, now)}. ` : ''}
+                {lineSaid(state)}
+              </p>
+              {said ? (
+                <p role="alert" className="text-destructive break-words">
+                  {said}
+                </p>
+              ) : null}
+            </section>
+
+            <Offer choice={choice} chosen={chosen} onChoose={setChosen} />
+
+            {state.phase === 'running' && state.views.length > 0 ? (
+              <section className="flex flex-col gap-1" aria-label="Views">
+                {state.views.map((view, at) => (
+                  <div key={view.url} className="flex min-w-0 items-center gap-2">
+                    <Button size="sm" variant="outline" onClick={() => void open(at)}>
+                      Open {view.name}
+                    </Button>
+                    <span className="truncate text-xs text-muted-foreground">{view.url}</span>
+                  </div>
+                ))}
+              </section>
+            ) : null}
+
+            {state.phase === 'needs-recipe' && state.draft ? (
+              <section className="flex flex-col gap-2" aria-label="Draft recipe">
+                <p className="text-muted-foreground break-words">From {state.draft.from} Nothing runs until you accept it.</p>
+                <pre className="max-h-48 overflow-auto rounded border p-2 text-xs">{recipeText(state.draft.recipe)}</pre>
+                <div>
+                  <Button size="sm" onClick={() => void act('api/accept')}>
+                    Use this recipe
+                  </Button>
+                </div>
+              </section>
+            ) : null}
+
+            {state.change ? (
+              <section className="flex flex-col gap-1" aria-label="Notes">
+                <label htmlFor="try-notes" className="text-xs text-muted-foreground">
+                  Notes while you test. They go to the pull or merge request as one comment only when you press Send.
+                </label>
+                <textarea id="try-notes" value={note} onChange={(event) => setNote(event.target.value)} rows={3} className="w-full rounded border bg-transparent p-2 text-sm" />
+                <div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={!note.trim()}
+                    onClick={() =>
+                      void (async () => {
+                        if (!place) return
+                        const why = await server.post('api/notes', { ...place, text: note })
+                        setSaid(why ?? 'Sent.')
+                        if (!why) setNote('')
+                      })()
+                    }
+                  >
+                    Send
+                  </Button>
+                </div>
+              </section>
+            ) : null}
+
+            {state.log.length > 0 ? (
+              <details className="text-xs">
+                <summary className="cursor-pointer text-muted-foreground">What it printed</summary>
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words">{state.log.join('\n')}</pre>
+              </details>
+            ) : null}
+          </>
+        )}
+      </main>
+    </div>
+  )
+}
+
+/** Several picked, or none: say so and offer them, never guess one. */
+function Offer({ choice, chosen, onChoose }: { choice: Choice; chosen: Change | null; onChoose(change: Change): void }) {
+  if (choice.kind === 'one') return null
+  const said =
+    choice.kind === 'several'
+      ? 'Several pull or merge requests are picked. Choose the one to try:'
+      : choice.offer.length > 0
+        ? `${choice.issues > 0 ? 'What is picked is not a pull or merge request. ' : 'Nothing is picked. '}Choose one this space holds:`
+        : 'Pick one pull or merge request on the kehikko, in any module that lists them.'
+  return (
+    <section className="flex flex-col gap-1" aria-label="Choose a change">
+      <p className="text-muted-foreground">{said}</p>
+      {choice.offer.slice(0, 12).map((change) => (
+        <Button
+          key={keyOf(change)}
+          size="sm"
+          variant={chosen && keyOf(chosen) === keyOf(change) ? 'secondary' : 'ghost'}
+          aria-pressed={chosen ? keyOf(chosen) === keyOf(change) : false}
+          className="justify-start truncate"
+          onClick={() => onChoose(change)}
+        >
+          {changeSaid(change)}
+        </Button>
+      ))}
+    </section>
+  )
+}

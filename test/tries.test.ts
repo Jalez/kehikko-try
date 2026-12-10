@@ -1,0 +1,258 @@
+import { describe, expect, test } from 'bun:test'
+
+import type { Change } from '../engine/refs.ts'
+import type { Child, Ran, System } from '../server/system.ts'
+import { Tries, type QueueLines } from '../server/tries.ts'
+
+/**
+ * The engine against a computer in memory: a git that answers what the engine asks, files in a map, and processes
+ * that say their port and answer at once (or exit when told to).
+ */
+
+const TOP = '/p/app'
+const change: Change = { ref: 'gh#7', tracker: 'github', host: 'github.com', repo: 'Jalez/app', number: 7, title: 'Seven', url: '', state: 'open' }
+
+const RECIPE = JSON.stringify({
+  version: 1,
+  install: ['bun install --frozen-lockfile'],
+  processes: [
+    { name: 'api', start: 'bun run api.ts' },
+    { name: 'web', start: 'bunx vite --port "$PORT"', env: { HOST_PORT: '{port:api}' } },
+  ],
+  views: [{ name: 'App', process: 'web' }],
+})
+
+function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: string; heads?: Record<string, string> } = {}) {
+  const files = new Map<string, string>()
+  const folders = new Map<string, number>()
+  const ran: { argv: string[]; cwd: string; env?: Record<string, string> }[] = []
+  const started: { line: string; env: Record<string, string>; child: Child & { end(code: number): void } }[] = []
+  let clock = 1_000
+  let port = 5280
+  const heads = options.heads ?? { 7: 'a'.repeat(40), 8: 'b'.repeat(40), 9: 'c'.repeat(40) }
+  const addTree = (dir: string, sha: string) => {
+    folders.set(dir, clock++)
+    files.set(`${dir}/.git`, 'gitdir: x')
+    files.set(`${dir}/HEAD`, sha)
+    if (options.recipe !== null) files.set(`${dir}/.kehikot/try/recipe.json`, options.recipe ?? RECIPE)
+    if (options.packageJson) files.set(`${dir}/package.json`, options.packageJson)
+  }
+  const system: System = {
+    async run(argv, { cwd, env }): Promise<Ran> {
+      ran.push({ argv: [...argv], cwd, ...(env ? { env } : {}) })
+      const [cmd, ...args] = argv
+      const yes = (out = ''): Ran => ({ code: 0, out, err: '' })
+      if (cmd === 'touch') return (folders.set(args[0]!, clock++), yes())
+      if (cmd === 'sh') return yes('installed')
+      if (cmd !== 'git') return yes()
+      if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return yes(TOP)
+      if (args[0] === 'remote') return yes('origin\tgit@github.com:Jalez/app.git (fetch)\norigin\tgit@github.com:Jalez/app.git (push)')
+      if (args[0] === 'fetch') return yes()
+      if (args[0] === 'rev-parse') return yes(heads[/(\d+)$/.exec(args[1]!)![1]!] ?? 'f'.repeat(40))
+      if (args[0] === 'worktree' && args[1] === 'add') return (addTree(args[4]!, args[5]!), yes())
+      if (args[0] === 'worktree' && args[1] === 'remove') {
+        folders.delete(args[3]!)
+        for (const key of [...files.keys()]) if (key.startsWith(`${args[3]}/`)) files.delete(key)
+        return yes()
+      }
+      if (args[0] === 'checkout') return (files.set(`${cwd}/HEAD`, args[3]!), yes())
+      return yes()
+    },
+    start(line, { env }) {
+      let end: (code: number | null) => void = () => {}
+      const exited = new Promise<number | null>((done) => (end = done))
+      const script = /sh '?([^' ]+\.sh)'?/.exec(line)![1]!
+      const portFile = script.replace(/\.sh$/, '.port')
+      const child = {
+        pid: 1,
+        exited,
+        stop: () => end(null),
+        end: (code: number) => end(code),
+      }
+      started.push({ line, env, child })
+      files.set(portFile, String(port++))
+      return child
+    },
+    answers: async () => true,
+    freePort: async () => 6000,
+    pause: async () => {
+      clock += 500
+    },
+    read: (path) => files.get(path) ?? null,
+    write: (path, text) => void files.set(path, text),
+    exists: (path) => files.has(path) || folders.has(path),
+    folder: (path) => void (folders.has(path) || folders.set(path, clock)),
+    remove: (path) => {
+      files.delete(path)
+      folders.delete(path)
+    },
+    folders: (path) => [...folders.entries()].filter(([dir]) => dir.startsWith(`${path}/`) && !dir.slice(path.length + 1).includes('/')).map(([dir, at]) => ({ name: dir.slice(path.length + 1), at })),
+    scratchBase: '/tmp/kehikot-try',
+    now: () => clock,
+    env: { PATH: '/usr/bin', HOME: '/Users/real', KEHIKOT_ORIGINS: 'http://127.0.0.1:4181', GH_TOKEN: 'secret' },
+  }
+  return { system, files, folders, ran, started }
+}
+
+const QUEUE: QueueLines = { name: 'Queue', lease: "q lease dev --label {label} -- sh -c {command}", install: 'q run --kind task -- {command}' }
+
+function engine(computer: ReturnType<typeof fake>, queue: QueueLines | null = QUEUE) {
+  const told: string[] = []
+  const tries = new Tries({ system: computer.system, queue: async () => queue, changed: (key) => told.push(key), readyWithinMs: 5_000 })
+  return { tries, told }
+}
+
+const KEY = Tries.key(TOP, 'main')
+
+describe('a try', () => {
+  test('fetches the head into a ref of its own, checks it out detached, installs, starts each process on its lease, and runs', async () => {
+    const computer = fake()
+    const { tries, told } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    const state = tries.state(KEY)
+    expect(state.phase).toBe('running')
+    expect(state.sha).toBe('a'.repeat(40))
+    expect(state.views).toEqual([{ name: 'App', url: 'http://127.0.0.1:5281/' }])
+    const git = computer.ran.filter((one) => one.argv[0] === 'git').map((one) => one.argv.slice(1).join(' '))
+    expect(git).toContain('fetch --quiet --no-tags --no-write-fetch-head origin +refs/pull/7/head:refs/kehikot-try/gh-7')
+    expect(git).toContain(`worktree add --quiet --detach ${TOP}-worktrees.noindex/try-gh-7 ${'a'.repeat(40)}`)
+    /* Nothing commits or pushes. */
+    expect(git.some((line) => /^(commit|push)\b/.test(line))).toBe(false)
+    /* The install goes through the queue's install line, in the person's own environment. */
+    const install = computer.ran.find((one) => one.argv[0] === 'sh')!
+    expect(install.argv[2]).toBe("q run --kind task -- sh -c 'bun install --frozen-lockfile'")
+    expect(install.env?.HOME).toBe('/Users/real')
+    /* Each process in the lease line, the line in this module's own environment (where it finds the queue). */
+    expect(computer.started.map((one) => one.line)).toEqual([
+      expect.stringMatching(/^q lease dev --label 'Try #7 Seven · api' -- sh -c 'sh .*api\.sh'$/),
+      expect.stringMatching(/^q lease dev --label 'Try #7 Seven · web' -- sh -c 'sh .*web\.sh'$/),
+    ])
+    expect(told.length).toBeGreaterThan(3)
+  })
+
+  test('each process runs on scratch: its script holds the scratch home, no host wiring, no token, and the ports of those before it', async () => {
+    const computer = fake()
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    const web = [...computer.files.entries()].find(([path]) => path.endsWith('/run/web.sh'))![1]
+    expect(web).toContain("HOME=/tmp/kehikot-try/")
+    expect(web).toContain('KEHIKOT_MODULES_DIR=/tmp/kehikot-try/')
+    expect(web).toContain('HOST_PORT=5280')
+    expect(web).toContain('PORT="$PORT"')
+    expect(web).not.toContain('GH_TOKEN')
+    expect(web).not.toContain('KEHIKOT_ORIGINS')
+    expect(web).toContain('exec env -i ')
+  })
+
+  test('installs once per commit: a second Try at the same head does not install again', async () => {
+    const computer = fake()
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    const installs = () => computer.ran.filter((one) => one.argv[0] === 'sh').length
+    expect(installs()).toBe(1)
+    await tries.try(TOP, 'main', change)
+    expect(installs()).toBe(1)
+    /* The second moved the warm worktree rather than adding one. */
+    expect(computer.ran.filter((one) => one.argv.join(' ').includes('worktree add')).length).toBe(1)
+  })
+
+  test('a switch stops what ran; two are kept warm and the oldest is removed', async () => {
+    const computer = fake()
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    const first = computer.started.slice()
+    await tries.try(TOP, 'main', { ...change, ref: 'gh#8', number: 8 })
+    expect(await Promise.race([first[0]!.child.exited, Promise.resolve('running')])).toBeNull()
+    await tries.try(TOP, 'main', { ...change, ref: 'gh#9', number: 9 })
+    const removed = computer.ran.filter((one) => one.argv.join(' ').includes('worktree remove')).map((one) => one.argv.at(-1))
+    expect(removed).toEqual([`${TOP}-worktrees.noindex/try-gh-7`])
+    expect(tries.state(KEY).warm).toEqual(['try-gh-9', 'try-gh-8'])
+  })
+
+  test('Stop stops every process and keeps the worktree', async () => {
+    const computer = fake()
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    tries.stop(KEY, 'Stopped.')
+    expect(tries.state(KEY).phase).toBe('stopped')
+    for (const one of computer.started) expect(await one.child.exited).toBeNull()
+    expect(computer.ran.some((one) => one.argv.join(' ').includes('worktree remove'))).toBe(false)
+  })
+
+  test('a process that exits on its own fails the run and stops the others', async () => {
+    const computer = fake()
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    computer.started[0]!.child.end(1)
+    await Bun.sleep(0)
+    const state = tries.state(KEY)
+    expect(state.phase).toBe('failed')
+    expect(state.why).toContain('api stopped (exit 1)')
+    expect(await computer.started[1]!.child.exited).toBeNull()
+  })
+
+  test('without a queue that leases, a free port, said in the log', async () => {
+    const computer = fake()
+    const { tries } = engine(computer, null)
+    await tries.try(TOP, 'main', change)
+    expect(computer.started[0]!.line).toMatch(/^PORT=6000 sh /)
+    expect(tries.state(KEY).log.join('\n')).toContain('No work queue here leases ports')
+    /* And the install runs directly. */
+    expect(computer.ran.find((one) => one.argv[0] === 'sh')!.argv[2]).toBe('bun install --frozen-lockfile')
+  })
+
+  test('a change from another repository is refused before anything is fetched', async () => {
+    const computer = fake()
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', { ...change, repo: 'Someone/else' })
+    expect(tries.state(KEY).phase).toBe('failed')
+    expect(tries.state(KEY).why).toContain('not a clone of it')
+    expect(computer.ran.some((one) => one.argv[1] === 'fetch')).toBe(false)
+  })
+})
+
+describe('no recipe', () => {
+  test('a draft is offered, nothing runs; accepting writes it to the person’s checkout and tries', async () => {
+    const computer = fake({ recipe: null, packageJson: JSON.stringify({ scripts: { dev: 'vite' } }) })
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    const state = tries.state(KEY)
+    expect(state.phase).toBe('needs-recipe')
+    expect(state.draft?.recipe.processes[0]!.start).toContain('--port "$PORT"')
+    expect(computer.started).toEqual([])
+    expect(computer.ran.some((one) => one.argv[0] === 'sh')).toBe(false)
+    expect(await tries.accept(TOP, 'main')).toBeNull()
+    expect(computer.files.get(`${TOP}/.kehikot/try/recipe.json`)).toContain('"version": 1')
+    expect(tries.state(KEY).phase).toBe('running')
+  })
+
+  test('nothing to draft from: says so', async () => {
+    const computer = fake({ recipe: null })
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    expect(tries.state(KEY).phase).toBe('needs-recipe')
+    expect(tries.state(KEY).draft).toBeNull()
+    expect(await tries.accept(TOP, 'main')).toBe('There is no draft to accept.')
+  })
+
+  test('a recipe that does not read fails with why', async () => {
+    const computer = fake({ recipe: '{"version":1}' })
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    expect(tries.state(KEY).phase).toBe('failed')
+    expect(tries.state(KEY).why).toContain('does not read')
+  })
+})
+
+describe('new commits', () => {
+  test('seen marks them, and restarts nothing', async () => {
+    const computer = fake()
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    const before = computer.started.length
+    tries.seen(KEY, true)
+    expect(tries.state(KEY).moved).toBe(true)
+    expect(tries.state(KEY).phase).toBe('running')
+    expect(computer.started.length).toBe(before)
+  })
+})

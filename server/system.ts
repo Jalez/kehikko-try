@@ -1,0 +1,145 @@
+import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { free } from 'kehikot-module-protocol/serve'
+
+/**
+ * Everything Try it does to this computer, behind one interface, so the rules (`tries.ts`) are tested with none of
+ * it. Commands are argv arrays or a recipe's own lines; nothing here builds a shell line out of a request.
+ */
+
+export interface Ran {
+  code: number
+  out: string
+  err: string
+}
+
+export interface Child {
+  pid: number
+  /** Resolves with the exit code (null when it was signalled) once it has ended. */
+  exited: Promise<number | null>
+  /** Stop it and everything it started: SIGTERM to its process group. */
+  stop(): void
+}
+
+export interface System {
+  /** Run to the end. `env` replaces the environment when given. */
+  run(argv: readonly string[], options: { cwd: string; env?: Record<string, string> }): Promise<Ran>
+  /** Start a shell line that runs until stopped, in a process group of its own; each line it prints goes to `line`. */
+  start(line: string, options: { cwd: string; env: Record<string, string>; line(text: string): void }): Child
+  /** Whether something answers HTTP at this address. Any status is an answer. */
+  answers(url: string): Promise<boolean>
+  /** A port nothing listens on, from 5300 up, for a run when no work queue leases one. */
+  freePort(): Promise<number>
+  /** Wait this long. Used only while a process is starting, to look again whether it answers. */
+  pause(ms: number): Promise<void>
+  read(path: string): string | null
+  write(path: string, text: string): void
+  exists(path: string): boolean
+  folder(path: string): void
+  remove(path: string): void
+  /** The folders directly in `path`, with when each was last changed (ms). */
+  folders(path: string): { name: string; at: number }[]
+  /** Where runs keep their scratch: under the temporary folder. */
+  scratchBase: string
+  now(): number
+  /** The environment this module was started with: an install and a lease line run in it. */
+  env: Record<string, string>
+}
+
+export function realSystem(): System {
+  return {
+    run(argv, options) {
+      return new Promise((done) => {
+        const child = spawn(argv[0]!, argv.slice(1), { cwd: options.cwd, env: options.env ?? (process.env as Record<string, string>), stdio: ['ignore', 'pipe', 'pipe'] })
+        let out = ''
+        let err = ''
+        child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()))
+        child.stderr.on('data', (chunk: Buffer) => (err += chunk.toString()))
+        child.on('error', (error) => done({ code: 127, out, err: err + error.message }))
+        child.on('close', (code) => done({ code: code ?? 1, out, err }))
+      })
+    },
+    start(line, options) {
+      const child = spawn('sh', ['-c', line], { cwd: options.cwd, env: options.env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+      const lines = (chunk: Buffer) => {
+        for (const text of chunk.toString().split('\n')) if (text.trim()) options.line(text.slice(0, 400))
+      }
+      child.stdout.on('data', lines)
+      child.stderr.on('data', lines)
+      const exited = new Promise<number | null>((done) => {
+        child.on('error', () => done(127))
+        child.on('close', (code) => done(code))
+      })
+      return {
+        pid: child.pid ?? -1,
+        exited,
+        stop() {
+          if (!child.pid) return
+          try {
+            process.kill(-child.pid, 'SIGTERM')
+          } catch {
+            /* already gone */
+          }
+        },
+      }
+    },
+    async answers(url) {
+      try {
+        await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(2000) })
+        return true
+      } catch {
+        return false
+      }
+    },
+    async freePort() {
+      /* The range the Queue leases from first, then above it: a port nothing holds on any address (the protocol's `free`). */
+      for (let port = 5300; port < 5400; port++) if (await free(port)) return port
+      throw new Error('No port from 5300 to 5399 is free on this computer.')
+    },
+    pause: (ms) => new Promise((done) => setTimeout(done, ms)),
+    read(path) {
+      try {
+        return readFileSync(path, 'utf8')
+      } catch {
+        return null
+      }
+    },
+    write(path, text) {
+      writeFileSync(path, text)
+    },
+    exists: (path) => existsSync(path),
+    folder(path) {
+      mkdirSync(path, { recursive: true })
+    },
+    remove(path) {
+      rmSync(path, { recursive: true, force: true })
+    },
+    folders(path) {
+      try {
+        return readdirSync(path, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory())
+          .map((entry) => ({ name: entry.name, at: statSync(join(path, entry.name)).mtimeMs }))
+      } catch {
+        return []
+      }
+    },
+    // kehikot-storage: allow a run's scratch HOME and data are temporary, under the temporary folder, and go with the run
+    scratchBase: join(tmpdir(), 'kehikot-try'),
+    now: () => Date.now(),
+    env: process.env as Record<string, string>,
+  }
+}
+
+/** A short, stable name for a folder: the scratch of one repository's tries lives under it. */
+export function folderKey(path: string): string {
+  return createHash('sha256').update(path).digest('hex').slice(0, 12)
+}
+
+/** A word quoted for `sh`, whatever it holds. */
+export function quoted(word: string): string {
+  return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`
+}

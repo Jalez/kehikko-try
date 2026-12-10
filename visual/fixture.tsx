@@ -1,0 +1,76 @@
+import { createRoot } from 'react-dom/client'
+
+import '../src/index.css'
+
+import { IDLE, type TryState } from '../engine/state.ts'
+import { Screen, type Server } from '../src/app.tsx'
+import type { Host } from '../src/wire/use-kehikot.ts'
+
+/*
+ * The page `shoot.mjs` photographs: Try it's own `Screen`, as wide as the window, from a made-up host and server —
+ * no Kehikot, no network. Query:
+ *   ?case=idle        one change picked, nothing tried yet.
+ *   ?case=several     two picked: says so and offers both.
+ *   ?case=none        nothing picked: offers the open changes the space holds.
+ *   ?case=installing  installing, with its seconds.
+ *   ?case=running     running on three views, with notes and what it printed.
+ *   ?case=moved       running, and the head moved: New commits.
+ *   ?case=draft       no recipe: the draft to accept.
+ *   ?case=failed      a process stopped on its own.
+ *   ?theme=dark       the `dark` class on <html>.
+ */
+const params = new URLSearchParams(location.search)
+const which = params.get('case') ?? 'idle'
+document.documentElement.classList.toggle('dark', params.get('theme') === 'dark')
+
+const row = (number: number, title: string) => ({
+  ref: `gh#${number}`, tracker: 'github', host: 'github.com', repo: 'Jalez/kehikko', number, kind: 'change', state: 'open', title, url: '', labels: [], assignees: [], links: [], readAt: '2026-12-10T00:00:00Z',
+})
+const ONE = row(91, 'Remove the retired ~/.roadmap home and the ROADMAP_* names')
+const TWO = row(90, 'Switching project no longer silences the other projects')
+const change = ONE as unknown as NonNullable<TryState['change']>
+const views = [
+  { name: 'App', url: 'http://127.0.0.1:5281/' },
+  { name: 'Settings', url: 'http://127.0.0.1:5281/#settings' },
+  { name: 'Page alone', url: 'http://127.0.0.1:5282/app' },
+]
+const log = ['web: VITE v7.2.4 ready in 812 ms', 'web: ➜ Local: http://127.0.0.1:5281/', 'api: kehikko: projects are folders; none yet']
+const now = Date.now()
+const STATES: Record<string, TryState> = {
+  idle: IDLE,
+  several: IDLE,
+  none: IDLE,
+  installing: { ...IDLE, change, phase: 'installing', since: now - 40_000, sha: 'a'.repeat(40), warm: ['try-gh-91'] },
+  running: { ...IDLE, change, phase: 'running', since: now, sha: 'a'.repeat(40), views, log, warm: ['try-gh-91', 'try-gh-90'] },
+  moved: { ...IDLE, change, phase: 'running', since: now, sha: 'a'.repeat(40), views, moved: true, log },
+  draft: {
+    ...IDLE,
+    change,
+    phase: 'needs-recipe',
+    draft: { from: 'package.json\'s "dev" script (Vite, told its port), installed with bun install --frozen-lockfile.', recipe: { version: 1, install: ['bun install --frozen-lockfile'], processes: [{ name: 'app', start: 'bun run dev -- --host 127.0.0.1 --port "$PORT" --strictPort', port: 'PORT', env: {}, ready: '/' }], views: [], data: [] } },
+  },
+  failed: { ...IDLE, change, phase: 'failed', why: 'web stopped (exit 1). Last said: web: error: Cannot find module \'@/canvas\'', log },
+}
+const selection = which === 'several' ? ['gh#91', 'gh#90'] : which === 'none' ? [] : ['gh#91']
+const host = {
+  where: 'hosted',
+  projectPath: '/Users/someone/Projects/kehikko',
+  theme: params.get('theme') === 'dark' ? 'dark' : 'light',
+  selection,
+  space: [],
+  kehikko: 'main',
+  trackerAt: null,
+  header: () => {},
+  request: async (_method: string, params: { refs?: string[] }) => ({ rows: params.refs ? [ONE, TWO].filter((one) => params.refs!.includes(one.ref)) : [ONE, TWO], sources: [], at: '2026-12-10T00:00:00Z' }),
+  openAddress: async () => ({ outcome: 'shown', why: '' }),
+} as unknown as Host
+const server: Server = {
+  follow: (_place, heard) => (heard(STATES[which] ?? IDLE), () => {}),
+  post: async () => null,
+}
+
+createRoot(document.getElementById('root')!).render(
+  <div style={{ height: '100vh' }} data-shot-ready>
+    <Screen host={host} server={server} />
+  </div>,
+)

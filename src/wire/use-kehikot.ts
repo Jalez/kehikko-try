@@ -1,0 +1,34 @@
+import { useMemo } from 'react'
+
+import { useHost, type Host as ProtocolHost } from 'kehikot-module-protocol/client/react'
+import type { HostEvents } from 'kehikot-module-protocol/client'
+
+import { ID } from '../../manifest.ts'
+
+/**
+ * What the screen needs from the host, as a plain object so a screen renders in a test without one: where the page
+ * stands, the picks, the space, the kehikko's key, when the tracker reading moved, and the host's acts Try it uses.
+ */
+export interface Host extends Pick<ProtocolHost, 'where' | 'projectPath' | 'theme' | 'header' | 'request' | 'openAddress'> {
+  selection: readonly string[]
+  /** The space the canvas stands in, by its path of ids; `[]` at Root. */
+  space: string[]
+  /** The kehikko's key: a try is kept per kehikko. Null on a host that sends none. */
+  kehikko: string | null
+  /** When the host's tracker reading last moved: the picked changes are read again then. */
+  trackerAt: string | null
+}
+
+export function useKehikot(events: HostEvents = {}): Host {
+  const host = useHost(ID, events)
+  const path = host.context?.space?.path
+  const spaceKey = path ? path.map((step) => step.id).join('/') : ''
+  const space = useMemo(() => (spaceKey ? spaceKey.split('/') : []), [spaceKey])
+  const trackerAt = host.context?.tracker?.at ?? null
+  const kehikko = host.kehikko?.key ?? null
+  const { where, projectPath, theme, header, request, openAddress, selection } = host
+  return useMemo(
+    () => ({ where, projectPath, theme, header, request, openAddress, selection, space, kehikko, trackerAt }),
+    [where, projectPath, theme, header, request, openAddress, selection, space, kehikko, trackerAt],
+  )
+}
