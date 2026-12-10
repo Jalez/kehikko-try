@@ -1,0 +1,21 @@
+# No trailing slash: a symlinked node_modules (a linked local dependency) is not
+# a directory, and `node_modules/` would let the link be committed.
+node_modules
+
+# The build (`bun run build`): made by a host at install and update, and by a
+# release for its bundle, never committed. A checked-in copy would be a second
+# answer to "what does this page say".
+dist
+
+# Written by `build.ts` for the length of a build and taken away after. Left
+# behind by a killed build, it would be what Vite answers at `/`.
+/index.html
+
+# What this module keeps while you try it on itself: never committed.
+.kehikot
+
+.DS_Store
+
+# The visual fixture's build and pictures (.github/workflows/visual.yml): made in CI, never committed.
+visual/out
+visual/shots
