@@ -1,0 +1,386 @@
+import { dirname, basename, join } from 'node:path'
+
+import { TRY_RECIPE_FILE, WORK_COMMAND, scratchEnv, scratchFolders, type TryRecipe } from 'kehikot-module-protocol'
+
+import { draftRecipe, envOf, planOf, readRecipe, recipeText, viewsAt } from '../engine/recipe.ts'
+import { headRefOf, keptRefOf, remoteFor, remoteForRepo, slugOf, type Change } from '../engine/refs.ts'
+import { BUSY, IDLE, WARM_MOST, changeSaid, warmAfter, type TryState } from '../engine/state.ts'
+import { folderKey, quoted, type Child, type System } from './system.ts'
+
+/**
+ * The engine: one try per kehikko, the worktrees kept warm per repository, and the processes of a run.
+ *
+ * - A try is the person's press, always (the page asks only from Try, Refresh or Accept). An agent reads it and
+ *   never starts one: the MCP door has no tool that does.
+ * - Its checkout is a worktree of its own (`<repo>-worktrees.noindex/try-<gh|gl>-<n>`), detached at the change's
+ *   head, never committed to or pushed from, apart from any agent's worktree of the same branch.
+ * - Every process runs on scratch (the protocol's `scratchEnv`) and gets its port from the work queue's lease line,
+ *   found through the host (`services.find`), never by name. Installs run with the person's own environment, so the
+ *   package manager's cache is used, through the queue's install line when it has one.
+ * - Nothing runs on a timer: a run stops on Stop, on a switch to another change, and when the last page of its
+ *   kehikko goes. At most `WARM_MOST` worktrees are kept per repository; the oldest is removed when a newer one is tried.
+ */
+
+/** What the work queue offers, from its `work.queue` descriptor: the lines a command goes into, `{command}` in each. */
+export interface QueueLines {
+  name: string
+  lease?: string
+  install?: string
+}
+
+export interface TriesOptions {
+  system: System
+  /** The work queue here, asked of the host for a project; null when there is none. */
+  queue(project: string): Promise<QueueLines | null>
+  /** Told whenever a kehikko's state changes. */
+  changed?(key: string): void
+  /** How long a process may take to answer before the run is called failed, in ms. */
+  readyWithinMs?: number
+}
+
+interface Run {
+  id: number
+  state: TryState
+  children: Child[]
+  /** Set when Stop or a switch ended it, so an exit that follows is not called a failure. */
+  ending: boolean
+}
+
+const LOG_MOST = 60
+const READY_EVERY_MS = 500
+
+export class Tries {
+  #runs = new Map<string, Run>()
+  #next = 1
+  constructor(readonly options: TriesOptions) {}
+
+  /** The key one kehikko's try is kept under. */
+  static key(project: string, kehikko: string | null): string {
+    return `${project}\u0000${kehikko ?? ''}`
+  }
+
+  state(key: string): TryState {
+    return this.#runs.get(key)?.state ?? IDLE
+  }
+
+  /** Every kehikko's try in a project, for an agent's read. */
+  inProject(project: string): { kehikko: string; state: TryState }[] {
+    return [...this.#runs.entries()].filter(([key]) => key.split('\u0000')[0] === project).map(([key, run]) => ({ kehikko: key.split('\u0000')[1] ?? '', state: run.state }))
+  }
+
+  #set(key: string, run: Run, patch: Partial<TryState>): void {
+    if (this.#runs.get(key) !== run) return
+    run.state = { ...run.state, ...patch }
+    this.options.changed?.(key)
+  }
+
+  #log(key: string, run: Run, text: string): void {
+    if (this.#runs.get(key) !== run) return
+    run.state = { ...run.state, log: [...run.state.log, text].slice(-LOG_MOST) }
+  }
+
+  /** Stop what runs for this kehikko. The worktree stays warm. */
+  stop(key: string, why: string | null = null): void {
+    const run = this.#runs.get(key)
+    if (!run) return
+    run.ending = true
+    for (const child of run.children) child.stop()
+    run.children = []
+    if (run.state.phase === 'idle' || run.state.phase === 'needs-recipe') return
+    this.#set(key, run, { phase: 'stopped', since: this.options.system.now(), why, views: [] })
+  }
+
+  /** Stop every run: the module is going. */
+  stopAll(): void {
+    for (const key of this.#runs.keys()) this.stop(key)
+  }
+
+  /** The person's Try (or Refresh): stop what runs here, fetch the change's head, and start it. */
+  async try(project: string, kehikko: string | null, change: Change): Promise<void> {
+    const key = Tries.key(project, kehikko)
+    this.stop(key)
+    const { system } = this.options
+    const run: Run = { id: this.#next++, state: { ...IDLE, change, phase: 'fetching', since: system.now() }, children: [], ending: false }
+    this.#runs.set(key, run)
+    this.options.changed?.(key)
+    try {
+      await this.#go(key, run, project, change)
+    } catch (error) {
+      if (this.#runs.get(key) === run && !run.ending) {
+        for (const child of run.children) child.stop()
+        run.children = []
+        this.#set(key, run, { phase: 'failed', since: system.now(), why: error instanceof Error ? error.message : String(error) })
+      }
+    }
+  }
+
+  /** The person accepted the draft: it becomes the recipe in their own checkout, where an agent can commit it. Then Try. */
+  async accept(project: string, kehikko: string | null): Promise<string | null> {
+    const key = Tries.key(project, kehikko)
+    const run = this.#runs.get(key)
+    if (!run || run.state.phase !== 'needs-recipe' || !run.state.draft || !run.state.change) return 'There is no draft to accept.'
+    const top = await this.#top(project)
+    const file = join(top, TRY_RECIPE_FILE)
+    if (this.options.system.exists(file)) return `${TRY_RECIPE_FILE} is already in your checkout.`
+    this.options.system.folder(dirname(file))
+    this.options.system.write(file, recipeText(run.state.draft.recipe))
+    await this.try(project, kehikko, run.state.change)
+    return null
+  }
+
+  /** The tracker read the change again: mark "New commits" when its head moved. Never restarts anything. */
+  seen(key: string, moved: boolean): void {
+    const run = this.#runs.get(key)
+    if (run && run.state.moved !== moved) this.#set(key, run, { moved })
+  }
+
+  /** Whether this run is still the one for its kehikko and nobody stopped it. */
+  #live(key: string, run: Run): boolean {
+    return this.#runs.get(key) === run && !run.ending
+  }
+
+  async #git(args: string[], cwd: string, what: string): Promise<string> {
+    const ran = await this.options.system.run(['git', ...args], { cwd })
+    if (ran.code !== 0) throw new Error(`${what}: ${(ran.err || ran.out).trim().split('\n').slice(-1)[0] ?? 'git failed'}`)
+    return ran.out.trim()
+  }
+
+  async #top(project: string): Promise<string> {
+    return this.#git(['rev-parse', '--show-toplevel'], project, `${project} is not a git repository`)
+  }
+
+  async #remotes(top: string): Promise<Record<string, string>> {
+    const out = await this.#git(['remote', '-v'], top, 'Could not read the remotes')
+    const remotes: Record<string, string> = {}
+    for (const line of out.split('\n')) {
+      const match = /^(\S+)\s+(\S+)\s+\(fetch\)$/.exec(line.trim())
+      if (match) remotes[match[1]!] = match[2]!
+    }
+    return remotes
+  }
+
+  async #go(key: string, run: Run, project: string, change: Change): Promise<void> {
+    const { system } = this.options
+    const top = await this.#top(project)
+    const remotes = await this.#remotes(top)
+    const remote = remoteFor(remotes, change.host, change.repo)
+    if (!remote) throw new Error(`${changeSaid(change)} is in ${change.repo}, and this project's folder is not a clone of it.`)
+
+    /* Fetch the head the tracker keeps for the change (forks too), into a ref of our own: no branch moves. */
+    const kept = keptRefOf(change)
+    await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+${headRefOf(change)}:${kept}`], top, `Could not fetch ${changeSaid(change)}`)
+    const sha = await this.#git(['rev-parse', kept], top, 'Could not read the fetched head')
+    if (!this.#live(key, run)) return
+
+    /* Its own worktree, detached at that commit. */
+    this.#set(key, run, { phase: 'checking-out', since: system.now(), sha })
+    const shelf = `${top}-worktrees.noindex`
+    const slug = slugOf(change)
+    const dir = join(shelf, slug)
+    if (system.exists(join(dir, '.git'))) {
+      await this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head')
+    } else {
+      system.folder(shelf)
+      await this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, 'Could not make the worktree')
+    }
+    const warm = await this.#keepWarm(top, shelf, slug)
+    this.#set(key, run, { warm })
+    if (!this.#live(key, run)) return
+
+    /* The recipe: the branch's own, else the one in the person's checkout, else a draft to accept. */
+    const own = readRecipe(system.read(join(dir, TRY_RECIPE_FILE))) ?? readRecipe(system.read(join(top, TRY_RECIPE_FILE)))
+    if (own === null) {
+      const lockfiles = ['bun.lock', 'bun.lockb', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json'].filter((name) => system.exists(join(dir, name)))
+      const draft = draftRecipe({ packageJson: system.read(join(dir, 'package.json')), procfile: system.read(join(dir, 'Procfile')), lockfiles })
+      this.#set(key, run, { phase: 'needs-recipe', since: system.now(), draft })
+      return
+    }
+    if (!own.ok) throw new Error(own.why)
+    const recipe = own.recipe
+
+    /* The app it is seen inside, from its own recipe, in a checkout of its own. */
+    const queue = await this.options.queue(project)
+    let within: { recipe: TryRecipe; dir: string; sha: string } | null = null
+    if (recipe.within) {
+      within = await this.#within(top, remotes, shelf, change, recipe.within)
+      if (!this.#live(key, run)) return
+    }
+
+    /* Install, once per commit per checkout, with the person's own environment (the package manager's cache). */
+    const scratchHome = join(system.scratchBase, folderKey(top))
+    this.#set(key, run, { phase: 'installing', since: system.now() })
+    if (within) await this.#install(key, run, within.recipe, within.dir, within.sha, join(scratchHome, `within-${folderKey(within.dir)}`), queue)
+    await this.#install(key, run, recipe, dir, sha, join(scratchHome, slug), queue)
+    if (!this.#live(key, run)) return
+
+    /* Start every process in order, each on its leased port, on one scratch. */
+    this.#set(key, run, { phase: 'starting', since: system.now() })
+    const scratch = join(scratchHome, slug, 'scratch')
+    const runDir = join(scratchHome, slug, 'run')
+    for (const folder of [...scratchFolders(scratch), runDir]) system.folder(folder)
+    const ports: Record<string, number> = {}
+    for (const planned of planOf(recipe, within?.recipe ?? null)) {
+      const root = planned.root === 'within' ? within!.dir : dir
+      const owner = planned.root === 'within' ? within!.recipe : recipe
+      const env = { ...scratchEnv(scratch, system.env), ...envOf(planned, owner, { ports, scratch, root }) }
+      const port = await this.#start(key, run, planned.name, planned.process.start, planned.process.port, env, root, runDir, queue, change)
+      if (port === null) return
+      ports[planned.name] = port
+      const ready = `http://127.0.0.1:${port}${planned.process.ready}`
+      if (!(await this.#ready(key, run, ready))) {
+        if (!this.#live(key, run)) return
+        throw new Error(`${planned.name} did not answer at ${ready}.`)
+      }
+    }
+    if (!this.#live(key, run)) return
+    this.#set(key, run, { phase: 'running', since: system.now(), views: viewsAt(recipe, within?.recipe ?? null, ports), why: null })
+  }
+
+  /** Keep this worktree warm, and remove the ones that fell off: their worktree, packages and scratch. */
+  async #keepWarm(top: string, shelf: string, slug: string): Promise<string[]> {
+    const { system } = this.options
+    const tried = system
+      .folders(shelf)
+      .filter((one) => /^try-(gh|gl)-\d+$/.test(one.name) && one.name !== slug)
+      .sort((a, b) => b.at - a.at)
+      .map((one) => one.name)
+    const { list, dropped } = warmAfter(tried, slug, WARM_MOST)
+    for (const name of dropped) {
+      /* Never one a run elsewhere is using. */
+      const inUse = [...this.#runs.values()].some((run) => run.children.length > 0 && run.state.change !== null && slugOf(run.state.change) === name)
+      if (inUse) continue
+      const gone = await system.run(['git', 'worktree', 'remove', '--force', join(shelf, name)], { cwd: top })
+      if (gone.code === 0) system.remove(join(system.scratchBase, folderKey(top), name))
+    }
+    /* Touch it, so it reads as the newest. */
+    await system.run(['touch', join(shelf, slug)], { cwd: top })
+    return list
+  }
+
+  async #within(top: string, remotes: Record<string, string>, shelf: string, change: Change, within: NonNullable<TryRecipe['within']>): Promise<{ recipe: TryRecipe; dir: string; sha: string }> {
+    const { system } = this.options
+    const name = `try-within-${within.repo.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase()}-${within.ref.replace(/[^A-Za-z0-9]+/g, '-')}`
+    const dir = join(shelf, name)
+    const remote = remoteForRepo(remotes, within.repo)
+    let sha: string
+    if (remote) {
+      /* This project is a clone of it: a worktree of its own repository. */
+      const kept = `refs/kehikot-try/within-${within.ref.replace(/[^A-Za-z0-9]+/g, '-')}`
+      await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+refs/heads/${within.ref}:${kept}`], top, `Could not fetch ${within.repo} ${within.ref}`)
+      sha = await this.#git(['rev-parse', kept], top, 'Could not read it')
+      if (system.exists(join(dir, '.git'))) await this.#git(['checkout', '--quiet', '--detach', sha], dir, `Could not move ${within.repo}`)
+      else await this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, `Could not check out ${within.repo}`)
+    } else {
+      /* A clone without the history's contents (blobless), kept beside the tries and reused. */
+      if (!system.exists(join(dir, '.git'))) {
+        system.folder(shelf)
+        await this.#git(['clone', '--quiet', '--filter=blob:none', '--no-checkout', `https://${change.host}/${within.repo}.git`, dir], shelf, `Could not clone ${within.repo}`)
+      }
+      await this.#git(['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${within.ref}:refs/kehikot-try/within`], dir, `Could not fetch ${within.repo} ${within.ref}`)
+      sha = await this.#git(['rev-parse', 'refs/kehikot-try/within'], dir, 'Could not read it')
+      await this.#git(['checkout', '--quiet', '--detach', sha], dir, `Could not check out ${within.repo}`)
+    }
+    const read = readRecipe(system.read(join(dir, TRY_RECIPE_FILE)))
+    if (read === null) throw new Error(`${within.repo} at ${within.ref} has no ${TRY_RECIPE_FILE}, so there is nothing to try this inside.`)
+    if (!read.ok) throw new Error(`${within.repo}: ${read.why}`)
+    if (read.recipe.within) throw new Error(`${within.repo} is itself tried inside another app; one level is all Try it starts.`)
+    return { recipe: read.recipe, dir, sha }
+  }
+
+  async #install(key: string, run: Run, recipe: TryRecipe, dir: string, sha: string, home: string, queue: QueueLines | null): Promise<void> {
+    const { system } = this.options
+    const stamp = join(home, 'installed')
+    if (system.read(stamp)?.trim() === sha) return
+    for (const line of recipe.install) {
+      if (!this.#live(key, run)) return
+      const argv = queue?.install ? ['sh', '-c', queue.install.replace(WORK_COMMAND, `sh -c ${quoted(line)}`)] : ['sh', '-c', line]
+      const ran = await system.run(argv, { cwd: dir, env: system.env })
+      for (const text of `${ran.out}\n${ran.err}`.split('\n').filter((one) => one.trim()).slice(-20)) this.#log(key, run, text.slice(0, 400))
+      if (ran.code !== 0) throw new Error(`${line} failed (exit ${ran.code}) in ${basename(dir)}.`)
+    }
+    system.folder(home)
+    system.write(stamp, `${sha}\n`)
+  }
+
+  /**
+   * Start one process: a script on scratch that says its port and runs the recipe's line, inside the queue's lease
+   * line (which runs in this module's own environment, where it finds the queue). The port comes back through the
+   * script's port file. Without a queue that leases, a free port, said in the log.
+   */
+  async #start(
+    key: string,
+    run: Run,
+    name: string,
+    start: string,
+    portVariable: string,
+    env: Record<string, string>,
+    root: string,
+    runDir: string,
+    queue: QueueLines | null,
+    change: Change,
+  ): Promise<number | null> {
+    const { system } = this.options
+    const file = (ext: string) => join(runDir, `${name.replace(/[^a-z0-9-]/g, '-')}.${ext}`)
+    system.remove(file('port'))
+    const assigned = Object.entries(env)
+      .filter(([variable]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(variable))
+      .map(([variable, value]) => `${variable}=${quoted(value)}`)
+    const script = [
+      '#!/bin/sh',
+      '# Written by Try it for one process of a try: says its port, then runs the recipe line on scratch.',
+      `printf '%s' "$PORT" > ${quoted(file('port'))}`,
+      `exec env -i ${assigned.join(' ')} ${portVariable}="$PORT" sh -c ${quoted(start)}`,
+      '',
+    ].join('\n')
+    system.write(file('sh'), script)
+    const command = `sh ${quoted(file('sh'))}`
+    let line: string
+    if (queue?.lease) {
+      line = queue.lease.replace('{label}', quoted(`Try ${changeSaid(change).slice(0, 60)} · ${name}`)).replace(WORK_COMMAND, quoted(command))
+    } else {
+      const port = await system.freePort()
+      this.#log(key, run, `No work queue here leases ports, so ${name} runs on port ${port}.`)
+      line = `PORT=${port} ${command}`
+    }
+    const child = system.start(line, { cwd: root, env: system.env, line: (text) => this.#log(key, run, `${name}: ${text}`) })
+    run.children.push(child)
+    void child.exited.then((code) => {
+      if (!this.#live(key, run) || !run.children.includes(child)) return
+      for (const other of run.children) if (other !== child) other.stop()
+      run.children = []
+      const tail = run.state.log.slice(-3).join(' / ')
+      this.#set(key, run, {
+        phase: 'failed',
+        since: system.now(),
+        views: [],
+        why: `${name} stopped${code ? ` (exit ${code})` : ''}.${tail ? ` Last said: ${tail}` : ''}`.slice(0, 600),
+      })
+    })
+    /* Wait for the script to say its port. */
+    const until = system.now() + (this.options.readyWithinMs ?? 180_000)
+    while (system.now() < until) {
+      if (!this.#live(key, run) || !run.children.includes(child)) return null
+      const said = Number(system.read(file('port')))
+      if (Number.isInteger(said) && said > 0) return said
+      await system.pause(READY_EVERY_MS)
+    }
+    throw new Error(`${name} was not given a port: the work queue may be full. Stop another dev server and press Try again.`)
+  }
+
+  /** Wait until the process answers, while it runs. Bounded: a process that never answers fails the run. */
+  async #ready(key: string, run: Run, url: string): Promise<boolean> {
+    const { system } = this.options
+    const until = system.now() + (this.options.readyWithinMs ?? 180_000)
+    while (system.now() < until) {
+      if (!this.#live(key, run)) return false
+      if (await system.answers(url)) return true
+      await system.pause(READY_EVERY_MS)
+    }
+    return false
+  }
+
+  /** Whether a phase is busy, for the header. */
+  static busy(state: TryState): boolean {
+    return BUSY.includes(state.phase)
+  }
+}

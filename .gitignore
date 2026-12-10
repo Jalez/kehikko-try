@@ -11,8 +11,12 @@ dist
 # behind by a killed build, it would be what Vite answers at `/`.
 /index.html
 
-# What this module keeps while you try it on itself: never committed.
-.kehikot
+# What a module keeps under .kehikot while you run it on itself: never committed. Except
+# a recipe for Try it (.kehikot/try/recipe.json), the repository's own word on how it starts.
+.kehikot/*
+!.kehikot/try/
+.kehikot/try/*
+!.kehikot/try/recipe.json
 
 .DS_Store
 

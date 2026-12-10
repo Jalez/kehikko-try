@@ -1,0 +1,62 @@
+// Photographs the Try it fixture (visual/fixture.tsx, built into visual/out/) at the widths a container is drawn at,
+// 380, 280 and 200 px, light and dark, for every case (`CASES`). Writes PNGs to visual/shots/ and fails when a page
+// is wider than its window or the page threw.
+//
+//   node visual/shoot.mjs        (after `bunx vite build --config visual/vite.config.ts`; see .github/workflows/visual.yml)
+//
+// The built page is answered from visual/out/ by Playwright itself (`context.route`) under a made-up address: no
+// server is started and no port is taken.
+
+import { existsSync, statSync } from 'node:fs'
+import { dirname, join, normalize, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+import { chromium } from 'playwright'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const out = join(here, 'out')
+const shots = join(here, 'shots')
+const origin = 'http://fixture.invalid/'
+const fixture = `${origin}visual/index.html`
+
+async function answer(route) {
+  const path = normalize(join(out, decodeURIComponent(new URL(route.request().url()).pathname)))
+  const file = path.endsWith(sep) ? join(path, 'index.html') : path
+  if (!file.startsWith(out + sep) || !existsSync(file) || !statSync(file).isFile()) return route.fulfill({ status: 404 })
+  return route.fulfill({ path: file })
+}
+
+const SIZES = [380, 280, 200]
+const THEMES = ['light', 'dark']
+const CASES = ['idle', 'several', 'none', 'installing', 'running', 'moved', 'draft', 'failed']
+
+const browser = await chromium.launch()
+const wrong = []
+try {
+  for (const theme of THEMES) {
+    for (const name of CASES) {
+      for (const width of SIZES) {
+        const context = await browser.newContext({ viewport: { width, height: 640 }, deviceScaleFactor: 2, colorScheme: theme })
+        await context.route(`${origin}**`, answer)
+        const page = await context.newPage()
+        const errors = []
+        page.on('pageerror', (error) => errors.push(error.message))
+        await page.goto(`${fixture}?case=${name}&theme=${theme}`)
+        await page.waitForSelector('[data-try-page]')
+        await page.waitForTimeout(150)
+        const wide = await page.evaluate(() => document.documentElement.scrollWidth)
+        if (wide > width) wrong.push(`${name} ${theme} ${width}: the page is ${wide} px wide`)
+        for (const error of errors) wrong.push(`${name} ${theme} ${width}: ${error}`)
+        await page.screenshot({ path: join(shots, `${name}-${theme}-${width}.png`) })
+        await context.close()
+      }
+    }
+  }
+} finally {
+  await browser.close()
+}
+if (wrong.length) {
+  console.error(wrong.join('\n'))
+  process.exit(1)
+}
+console.log(`${THEMES.length * CASES.length * SIZES.length} pictures in visual/shots/`)

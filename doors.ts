@@ -1,0 +1,187 @@
+import { isAbsolute } from 'node:path'
+
+import { askHost, establishBuild, mintTicket, refuseTicket, type Reply, type Stream } from 'kehikot-module-protocol/serve'
+import { KEHIKKO_KEY, manifestSchema, serviceDescriptor, type Manifest } from 'kehikot-module-protocol'
+
+import { DECLARED, ID, VERSION } from './manifest.ts'
+import { changeSchema, readTry, TRY_TOOLS, type Tool } from './server/door.ts'
+import { realSystem, type System } from './server/system.ts'
+import { Tries, type QueueLines } from './server/tries.ts'
+
+/**
+ * Every door but the page, as one function (`answer`) and one stream (`stream`). `doors()` in vite.config.ts and
+ * `run()` in serve.ts are the only things that touch a socket, which is what lets the tests call these directly.
+ *
+ * - `GET /api/state` and the stream `/api/events`: one kehikko's try, as `TryState`.
+ * - `POST /api/try`, `/api/stop`, `/api/accept`, `/api/seen`, `/api/notes`: the person's presses, each with the
+ *   page's ticket. No agent reaches them: the MCP door only reads.
+ * - When the last page of a kehikko goes (its stream closes), what runs for it is stopped.
+ */
+
+export const TICKET = mintTicket()
+export const BUILD = establishBuild({ version: VERSION, dir: import.meta.dirname })
+export const MANIFEST: Manifest = manifestSchema.parse(DECLARED)
+
+export const ours = (path: string): boolean => path === '/healthz' || path === '/mcp' || path.startsWith('/api/')
+
+const ok = (body: unknown): Reply => ({ status: 200, body })
+const bad = (why: string, status = 400): Reply => ({ status, body: { ok: false, error: why } })
+
+/** The work queue here, from its descriptor as the host holds it: its lease and install lines. Never by name. */
+export async function queueFor(project: string): Promise<QueueLines | null> {
+  const found = await askHost('services.find', { service: 'work.queue' }, { module: ID, project })
+  if (!found.ok) return null
+  for (const provider of found.data.providers ?? []) {
+    const queue = serviceDescriptor('work.queue', provider.descriptor)
+    if (queue) return { name: queue.name, ...(queue.lease ? { lease: queue.lease } : {}), ...(queue.run.install ? { install: queue.run.install } : {}) }
+  }
+  return null
+}
+
+/* ------------------------------------------------------------------ the engine and who watches it */
+
+const watchers = new Map<string, Set<(event: unknown) => void>>()
+
+let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell })
+let system: System = tries.options.system
+
+function tell(key: string): void {
+  const state = tries.state(key)
+  for (const emit of watchers.get(key) ?? []) emit(state)
+}
+
+/** For tests: an engine of their own. */
+export function useTries(made: Tries): void {
+  tries = made
+  system = made.options.system
+  watchers.clear()
+}
+
+export function stopEverything(): void {
+  tries.stopAll()
+}
+
+/* ------------------------------------------------------------------ reading a request */
+
+function placeOf(source: { project?: unknown; kehikko?: unknown }): { project: string; kehikko: string | null } | string {
+  const project = typeof source.project === 'string' ? source.project : ''
+  if (!project || !isAbsolute(project) || project.length > 4096) return 'Say which project, by its folder.'
+  const kehikko = typeof source.kehikko === 'string' && KEHIKKO_KEY.test(source.kehikko) ? source.kehikko : null
+  return { project, kehikko }
+}
+
+/* ------------------------------------------------------------------ the MCP door */
+
+interface Rpc {
+  id?: number | string
+  method?: string
+  params?: { name?: string; arguments?: Record<string, unknown> }
+}
+
+function mcp(rpc: Rpc): Reply {
+  const reply = (result: unknown) => ok({ jsonrpc: '2.0', id: rpc.id ?? null, result })
+  const text = (said: string, isError = false) => reply({ content: [{ type: 'text', text: said }], ...(isError ? { isError } : {}) })
+  if (rpc.method === 'initialize') {
+    return reply({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: ID, version: VERSION }, instructions: MANIFEST.mcp?.about ?? '' })
+  }
+  if (typeof rpc.method === 'string' && rpc.method.startsWith('notifications/')) return { status: 202, body: null }
+  if (rpc.method === 'tools/list') return reply({ tools: TRY_TOOLS as readonly Tool[] })
+  if (rpc.method === 'tools/call') {
+    const name = String(rpc.params?.name ?? '')
+    if (name !== 'read_try') return text(`There is no tool "${name.slice(0, 60)}" here. This door has read_try, and only reads: the person starts and stops a try.`, true)
+    const project = rpc.params?.arguments?.project
+    if (typeof project !== 'string' || !isAbsolute(project)) return text('Say which project, by its absolute folder: read_try { project }.', true)
+    return text(readTry(project, tries.inProject(project), system.now()))
+  }
+  return { status: 404, body: { jsonrpc: '2.0', id: rpc.id ?? null, error: { code: -32601, message: String(rpc.method) } } }
+}
+
+/* ------------------------------------------------------------------ the doors */
+
+export const stream: Stream = (method, path, query, emit) => {
+  if (path !== '/api/events') return null
+  if (method !== 'GET') return { reply: bad('The events door answers GET.', 405) }
+  const place = placeOf({ project: query.get('project'), kehikko: query.get('kehikko') })
+  if (typeof place === 'string') return { reply: bad(place) }
+  const key = Tries.key(place.project, place.kehikko)
+  const set = watchers.get(key) ?? new Set()
+  watchers.set(key, set)
+  set.add(emit)
+  emit(tries.state(key))
+  return {
+    close() {
+      set.delete(emit)
+      if (set.size === 0) {
+        watchers.delete(key)
+        tries.stop(key, 'Stopped when the kehikko closed. Its worktree is kept warm, so Try again is quick.')
+      }
+    },
+  }
+}
+
+export async function answer(
+  method: string,
+  path: string,
+  query: URLSearchParams,
+  body: Record<string, unknown> | null,
+  ticket: string | null,
+): Promise<Reply | null> {
+  if (path === '/healthz') return ok({ ok: true, id: ID, version: VERSION })
+
+  if (path === '/mcp') {
+    if (method !== 'POST') return bad('The MCP door takes POST.', 405)
+    if (!body || typeof body.method !== 'string') return { status: 400, body: { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'not a request' } } }
+    return mcp(body as Rpc)
+  }
+
+  if (path === '/api/state' && method === 'GET') {
+    const place = placeOf({ project: query.get('project'), kehikko: query.get('kehikko') })
+    if (typeof place === 'string') return bad(place)
+    return ok({ ok: true, state: tries.state(Tries.key(place.project, place.kehikko)) })
+  }
+
+  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/seen', '/api/notes'].includes(path)) {
+    const refused = refuseTicket(ticket, TICKET)
+    if (refused) return refused
+    if (!body) return bad('That was not a request.')
+    const place = placeOf(body)
+    if (typeof place === 'string') return bad(place)
+    const key = Tries.key(place.project, place.kehikko)
+
+    if (path === '/api/try') {
+      const change = changeSchema.safeParse(body.change)
+      if (!change.success) return bad('Say which pull or merge request to try.')
+      void tries.try(place.project, place.kehikko, change.data)
+      return ok({ ok: true })
+    }
+    if (path === '/api/stop') {
+      tries.stop(key, 'Stopped. Its worktree is kept warm, so Try again is quick.')
+      return ok({ ok: true })
+    }
+    if (path === '/api/accept') {
+      const why = await tries.accept(place.project, place.kehikko)
+      return why ? bad(why) : ok({ ok: true })
+    }
+    if (path === '/api/seen') {
+      tries.seen(key, body.moved === true)
+      return ok({ ok: true })
+    }
+    /* /api/notes: the person's Send. The words go to the change as one comment, through their own gh or glab. */
+    const state = tries.state(key)
+    const text = typeof body.text === 'string' ? body.text.trim() : ''
+    if (!state.change) return bad('Nothing is being tried, so there is no change to send notes to.')
+    if (!text) return bad('Write a note first.')
+    if (text.length > 20_000) return bad('A note is at most 20000 characters.')
+    const change = state.change
+    const argv =
+      change.tracker === 'github'
+        ? ['gh', 'pr', 'comment', String(change.number), '--repo', change.repo, '--body', text]
+        : ['glab', 'mr', 'note', String(change.number), '--repo', change.repo, '--message', text]
+    const sent = await system.run(argv, { cwd: place.project, env: system.env })
+    if (sent.code !== 0) return bad(`The note was not sent: ${(sent.err || sent.out).trim().split('\n').slice(-1)[0] ?? 'the command failed'}.`, 502)
+    return ok({ ok: true })
+  }
+
+  if (path.startsWith('/api/')) return bad('Not here.', 404)
+  return null
+}
