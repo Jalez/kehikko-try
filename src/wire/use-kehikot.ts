@@ -17,6 +17,10 @@ export interface Host extends Pick<ProtocolHost, 'where' | 'projectPath' | 'them
   kehikko: string | null
   /** When the host's tracker reading last moved: the picked changes are read again then. */
   trackerAt: string | null
+  /** The branch the space works on (protocol 2.166.0, `context.space.branch`); null for none and from an older host. */
+  spaceBranch: string | null
+  /** The space's name, for a person; '' at Root. */
+  spaceName: string
 }
 
 export function useKehikot(events: HostEvents = {}): Host {
@@ -26,9 +30,11 @@ export function useKehikot(events: HostEvents = {}): Host {
   const space = useMemo(() => (spaceKey ? spaceKey.split('/') : []), [spaceKey])
   const trackerAt = host.context?.tracker?.at ?? null
   const kehikko = host.kehikko?.key ?? null
+  const spaceBranch = host.context?.space?.branch ?? null
+  const spaceName = path?.at(-1)?.name ?? ''
   const { where, projectPath, theme, header, request, openAddress, selection } = host
   return useMemo(
-    () => ({ where, projectPath, theme, header, request, openAddress, selection, space, kehikko, trackerAt }),
-    [where, projectPath, theme, header, request, openAddress, selection, space, kehikko, trackerAt],
+    () => ({ where, projectPath, theme, header, request, openAddress, selection, space, kehikko, trackerAt, spaceBranch, spaceName }),
+    [where, projectPath, theme, header, request, openAddress, selection, space, kehikko, trackerAt, spaceBranch, spaceName],
   )
 }

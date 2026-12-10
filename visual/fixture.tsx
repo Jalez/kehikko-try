@@ -10,7 +10,8 @@ import type { Host } from '../src/wire/use-kehikot.ts'
  * The page `shoot.mjs` photographs: Try it's own `Screen`, as wide as the window, from a made-up host and server —
  * no Kehikot, no network. Query:
  *   ?case=idle        one change picked, nothing tried yet.
- *   ?case=several     two picked: says so and offers both.
+ *   ?case=several     two picked, one with a long title: says so and offers both, the long one cut with an ellipsis.
+ *   ?case=branch      nothing picked, and the space works on a branch: Try tries it.
  *   ?case=none        nothing picked: offers the open changes the space holds.
  *   ?case=installing  installing, with its seconds.
  *   ?case=running     running on three views, with notes and what it printed.
@@ -27,7 +28,7 @@ const row = (number: number, title: string) => ({
   ref: `gh#${number}`, tracker: 'github', host: 'github.com', repo: 'Jalez/kehikko', number, kind: 'change', state: 'open', title, url: '', labels: [], assignees: [], links: [], readAt: '2026-12-10T00:00:00Z',
 })
 const ONE = row(91, 'Remove the retired ~/.roadmap home and the ROADMAP_* names')
-const TWO = row(90, 'Switching project no longer silences the other projects')
+const TWO = row(90, 'Switching project no longer silences the other projects, and the Inbox keeps every project’s dots while you are away')
 const change = ONE as unknown as NonNullable<TryState['change']>
 const views = [
   { name: 'App', url: 'http://127.0.0.1:5281/' },
@@ -39,6 +40,7 @@ const now = Date.now()
 const STATES: Record<string, TryState> = {
   idle: IDLE,
   several: IDLE,
+  branch: IDLE,
   none: IDLE,
   installing: { ...IDLE, change, phase: 'installing', since: now - 40_000, sha: 'a'.repeat(40), warm: ['try-gh-91'] },
   running: { ...IDLE, change, phase: 'running', since: now, sha: 'a'.repeat(40), views, log, warm: ['try-gh-91', 'try-gh-90'] },
@@ -51,7 +53,7 @@ const STATES: Record<string, TryState> = {
   },
   failed: { ...IDLE, change, phase: 'failed', why: 'web stopped (exit 1). Last said: web: error: Cannot find module \'@/canvas\'', log },
 }
-const selection = which === 'several' ? ['gh#91', 'gh#90'] : which === 'none' ? [] : ['gh#91']
+const selection = which === 'several' ? ['gh#91', 'gh#90'] : which === 'none' || which === 'branch' ? [] : ['gh#91']
 const host = {
   where: 'hosted',
   projectPath: '/Users/someone/Projects/kehikko',
@@ -60,6 +62,8 @@ const host = {
   space: [],
   kehikko: 'main',
   trackerAt: null,
+  spaceBranch: which === 'branch' ? 'space/try-it-slots' : null,
+  spaceName: 'Try it',
   header: () => {},
   request: async (_method: string, params: { refs?: string[] }) => ({ rows: params.refs ? [ONE, TWO].filter((one) => params.refs!.includes(one.ref)) : [ONE, TWO], sources: [], at: '2026-12-10T00:00:00Z' }),
   openAddress: async () => ({ outcome: 'shown', why: '' }),

@@ -48,6 +48,7 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
       if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return yes(TOP)
       if (args[0] === 'remote') return yes('origin\tgit@github.com:Jalez/app.git (fetch)\norigin\tgit@github.com:Jalez/app.git (push)')
       if (args[0] === 'fetch') return yes()
+      if (args[0] === 'rev-parse' && args[1] === '--verify') return args[3] === 'refs/heads/space/auth^{commit}' ? yes('d'.repeat(40)) : { code: 1, out: '', err: '' }
       if (args[0] === 'rev-parse') return yes(heads[/(\d+)$/.exec(args[1]!)![1]!] ?? 'f'.repeat(40))
       if (args[0] === 'worktree' && args[1] === 'add') return (addTree(args[4]!, args[5]!), yes())
       if (args[0] === 'worktree' && args[1] === 'remove') {
@@ -208,6 +209,31 @@ describe('a try', () => {
     expect(tries.state(KEY).phase).toBe('failed')
     expect(tries.state(KEY).why).toContain('not a clone of it')
     expect(computer.ran.some((one) => one.argv[1] === 'fetch')).toBe(false)
+  })
+})
+
+describe('the space’s own branch (protocol 2.166.0)', () => {
+  test('tried as it is in the repository: nothing fetched, its own worktree, kept warm like a change', async () => {
+    const { branchTarget } = await import('../engine/refs.ts')
+    const computer = fake()
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', branchTarget('space/auth', 'Auth'))
+    const state = tries.state(KEY)
+    expect(state.phase).toBe('running')
+    expect(state.sha).toBe('d'.repeat(40))
+    const git = computer.ran.filter((one) => one.argv[0] === 'git').map((one) => one.argv.slice(1).join(' '))
+    expect(git.some((line) => line.startsWith('fetch'))).toBe(false)
+    expect(git).toContain(`worktree add --quiet --detach ${TOP}-worktrees.noindex/try-br-space-auth ${'d'.repeat(40)}`)
+    expect(state.warm).toEqual(['try-br-space-auth'])
+  })
+
+  test('a branch that is not there fails with why', async () => {
+    const { branchTarget } = await import('../engine/refs.ts')
+    const computer = fake()
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', branchTarget('space/gone', 'Gone'))
+    expect(tries.state(KEY).phase).toBe('failed')
+    expect(tries.state(KEY).why).toContain('There is no branch space/gone')
   })
 })
 

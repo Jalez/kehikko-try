@@ -36,9 +36,9 @@ export const TRY_TOOLS: readonly Tool[] = [
 export const changeSchema = z.object({
   ref: z.string().min(1).max(200),
   tracker: z.enum(['github', 'gitlab']),
-  host: z.string().regex(/^[A-Za-z0-9.-]{1,253}$/),
-  repo: z.string().regex(/^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)+$/).max(255),
-  number: z.number().int().positive().max(10_000_000),
+  host: z.string().regex(/^[A-Za-z0-9.-]{0,253}$/),
+  repo: z.string().regex(/^$|^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)+$/).max(255),
+  number: z.number().int().min(0).max(10_000_000),
   title: z.string().max(400).default(''),
   url: z.string().max(2048).default(''),
   state: z.enum(['open', 'closed', 'merged']).default('open'),
@@ -46,7 +46,9 @@ export const changeSchema = z.object({
   lastPushAt: z.string().max(40).optional(),
   headSha: z.string().regex(/^[0-9a-f]{7,64}$/).optional(),
   fork: z.string().max(255).optional(),
-})
+  /** 2.166.0: the space's own branch, tried as it is in the project's repository. */
+  local: z.object({ branch: z.string().regex(/^[A-Za-z0-9._/-]{1,255}$/), space: z.string().max(200) }).optional(),
+}).refine((one) => (one.local ? true : one.number > 0 && one.repo !== '' && one.host !== ''), { message: 'a change names its repository and number' })
 
 /** What `read_try` says: plain text, one block per kehikko. */
 export function readTry(project: string, tries: readonly { kehikko: string; state: TryState }[], now: number): string {

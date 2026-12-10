@@ -23,6 +23,29 @@ export interface Change {
   headSha?: string
   /** The repository the head lives in, when it is a fork's. */
   fork?: string
+  /**
+   * Not a change but the space's own branch (protocol 2.166.0, `context.space.branch`), in the project's own
+   * repository: tried from the branch as it is there, with nothing fetched.
+   */
+  local?: { branch: string; space: string }
+}
+
+/** A branch's name as a target and a folder name may carry it. */
+export const BRANCH = /^[A-Za-z0-9._/-]{1,255}$/
+
+/** The space's own branch as something to try (2.166.0). `space` is its name, for a person. */
+export function branchTarget(branch: string, space: string): Change {
+  return {
+    ref: `branch:${branch}`,
+    tracker: 'github',
+    host: '',
+    repo: '',
+    number: 0,
+    title: space ? `${space}: branch ${branch}` : `Branch ${branch}`,
+    url: '',
+    state: 'open',
+    local: { branch, space },
+  }
 }
 
 export function changeOf(row: TrackerRow): Change | null {
@@ -77,14 +100,19 @@ function unique(changes: Change[]): Change[] {
 }
 
 /** One change whatever ref spelled it: `github.com/owner/repo#12`. */
-export function keyOf(change: Pick<Change, 'host' | 'repo' | 'number'>): string {
+export function keyOf(change: Pick<Change, 'host' | 'repo' | 'number' | 'local'>): string {
+  if (change.local) return `branch:${change.local.branch}`
   return `${change.host}/${change.repo}#${change.number}`
 }
 
 /** The worktree's folder name for a change: `try-gh-12`, `try-gl-340`. Only letters, digits and dashes. */
-export function slugOf(change: Pick<Change, 'tracker' | 'number'>): string {
+export function slugOf(change: Pick<Change, 'tracker' | 'number' | 'local'>): string {
+  if (change.local) return `try-br-${change.local.branch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'branch'}`
   return `try-${change.tracker === 'github' ? 'gh' : 'gl'}-${change.number}`
 }
+
+/** A worktree folder name Try it made: a change's or a branch's. */
+export const TRIED_FOLDER = /^try-(?:(?:gh|gl)-\d+|br-[a-z0-9-]{1,60})$/
 
 /** The ref a tracker keeps a change's head under, which a fetch from the repository reads (forks included). */
 export function headRefOf(change: Pick<Change, 'tracker' | 'number'>): string {

@@ -78,7 +78,8 @@ export function stateSaid(state: TryState, now: number | null): string | null {
 }
 
 /** What the change is, for a person: "#91 The title" on GitHub, "!340 The title" on GitLab. */
-export function changeSaid(change: Pick<Change, 'tracker' | 'number' | 'title'>): string {
+export function changeSaid(change: Pick<Change, 'tracker' | 'number' | 'title' | 'local'>): string {
+  if (change.local) return change.title
   return `${change.tracker === 'gitlab' ? '!' : '#'}${change.number} ${change.title}`.trim()
 }
 
