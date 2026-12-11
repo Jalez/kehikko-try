@@ -1,6 +1,6 @@
 import { dirname, basename, join } from 'node:path'
 
-import { TRY_RECIPE_FILE, TRY_RECIPE_FILES, WORK_COMMAND, scratchEnv, scratchFolders, type TryRecipe } from 'kehikot-module-protocol'
+import { TRY_RECIPE_FILE, TRY_RECIPE_FILES, WORK_COMMAND, WORK_PORTS, leaseLineFor, scratchEnv, scratchFolders, type TryRecipe } from 'kehikot-module-protocol'
 
 import { draftRecipe, envOf, planOf, readRecipe, recipeText, viewsAt } from '../engine/recipe.ts'
 import { BRANCH, TRIED_FOLDER, headRefOf, keptRefOf, remoteFor, remoteForRepo, slugOf, type Change } from '../engine/refs.ts'
@@ -30,6 +30,16 @@ export interface QueueLines {
   name: string
   lease?: string
   install?: string
+  /** What fills `{person}` in `lease` on the person's own press (protocol 2.170.0). */
+  personFlag?: string
+}
+
+/** What a try will take of the work queue, in words, said before it starts (Jalez/kehikko#779). */
+export function takesSaid(count: number, queue: QueueLines | null): string {
+  const ports = `${count} port${count === 1 ? '' : 's'}`
+  if (queue?.lease?.includes(WORK_PORTS)) return `${ports} in one ${queue.name} lease${queue.personFlag ? ', as yours (not counted against agents)' : ''}`
+  if (queue?.lease) return `${ports}, one ${queue.name} lease each (this ${queue.name} leases one port per lease)`
+  return `${ports}, free ones (no work queue leases ports here)`
 }
 
 export interface TriesOptions {
@@ -392,6 +402,10 @@ export class Tries {
       ...planOf(recipe, within?.recipe ?? null).map((planned) => ({ key: `process:${planned.name}`, label: `Starting ${planned.name}` })),
     ]
     this.#set(key, run, { plan: [...run.state.steps.map(({ key: k, label }) => ({ key: k, label })), ...ahead] })
+    /* What it will take of the work queue, said before anything starts (Jalez/kehikko#779). */
+    const takes = takesSaid(planOf(recipe, within?.recipe ?? null).length, queue)
+    this.#log(key, run, `Takes ${takes}.`)
+    this.#set(key, run, { takes })
     this.#set(key, run, { phase: 'installing', since: system.now() })
     /* The tools each checkout pins, through the person's version manager; the shared build caches (#773, part 3). */
     const managers = await this.#managers()
@@ -405,13 +419,26 @@ export class Tries {
     await this.#install(key, run, recipe, dir, sha, join(scratchHome, slug), queue, '', ownTools, caches(recipe))
     if (!this.#live(key, run)) return
 
-    /* Start every process in order, each on its leased port, on one scratch. */
+    /* Start every process in order on one scratch: in ONE lease with every port when the queue can (2.170.0), else
+       each on a lease of its own. */
     this.#set(key, run, { phase: 'starting', since: system.now() })
     const scratch = join(scratchHome, slug, 'scratch')
     const runDir = join(scratchHome, slug, 'run')
     for (const folder of [...scratchFolders(scratch), runDir]) system.folder(folder)
     const ports: Record<string, number> = {}
-    for (const planned of planOf(recipe, within?.recipe ?? null)) {
+    const processes = planOf(recipe, within?.recipe ?? null)
+    if (queue?.lease?.includes(WORK_PORTS)) {
+      const lease = queue.lease
+      const parts = processes.map((planned) => {
+        const owner = planned.root === 'within' ? within!.recipe : recipe
+        const tools = planned.root === 'within' ? withinTools! : ownTools
+        return { planned, root: planned.root === 'within' ? within!.dir : dir, owner, tools }
+      })
+      const together = await this.#startTogether(key, run, parts, { scratch, runDir, lease, queue, change, caches })
+      if (together === null) return
+      Object.assign(ports, together)
+    }
+    for (const planned of queue?.lease?.includes(WORK_PORTS) ? [] : processes) {
       const root = planned.root === 'within' ? within!.dir : dir
       const owner = planned.root === 'within' ? within!.recipe : recipe
       const tools = planned.root === 'within' ? withinTools! : ownTools
@@ -436,6 +463,105 @@ export class Tries {
     /* The files the recipe names, and the scratch folder, for the person to be shown on their press. */
     const files = recipe.files.map((one) => ({ name: one.name, path: one.path.replace('{scratch}', scratch).replace('{root}', dir) }))
     this.#set(key, run, { phase: 'running', since: system.now(), views: viewsAt(recipe, within?.recipe ?? null, ports), why: null, files, data: scratch })
+  }
+
+  /**
+   * Every process of a try in ONE lease of the work queue, with as many ports as they need (Jalez/kehikko#779,
+   * protocol 2.170.0), taken as the person's own press: one script on scratch holds the lease, says its ports, and
+   * starts each process when told, in order, each after the one before answers. A process that ends ends them all.
+   * Null when the run stopped or failed (said in its state).
+   */
+  async #startTogether(
+    key: string,
+    run: Run,
+    parts: { planned: ReturnType<typeof planOf>[number]; root: string; owner: TryRecipe; tools: ToolEnv }[],
+    facts: { scratch: string; runDir: string; lease: string; queue: QueueLines; change: Change; caches: (owner: TryRecipe) => Record<string, string> },
+  ): Promise<Record<string, number> | null> {
+    const { system } = this.options
+    const { scratch, runDir } = facts
+    const at = (name: string) => join(runDir, name)
+    for (const name of ['ports', 'next']) system.remove(at(name))
+    for (const part of parts) system.remove(at(`${part.planned.name.replace(/[^a-z0-9.-]/g, '-')}.sh.exit`))
+    await system.run(['mkfifo', at('next')], { cwd: runDir })
+    const supervisor = [
+      '#!/bin/sh',
+      '# Written by Try it: one lease for every process of a try. Says its ports, then starts each process when told.',
+      `printf '%s' "$PORTS" > ${quoted(at('ports'))}`,
+      "trap 'kill 0' TERM INT HUP",
+      'while :; do',
+      `  read name script < ${quoted(at('next'))} || break`,
+      '  [ "$name" = end ] && break',
+      '  ( sh "$script" 2>&1; printf \'%s\' "$?" > "$script.exit"; kill -TERM $$ ) | awk -v n="$name" \'{ print n ": " $0; fflush() }\' &',
+      'done',
+      'wait',
+      '',
+    ].join('\n')
+    system.write(at('try.sh'), supervisor)
+    const label = `Try ${changeSaid(facts.change).slice(0, 60)}`
+    const line = leaseLineFor(facts.lease, { command: `sh ${quoted(at('try.sh'))}`, label, ports: parts.length, person: true, ...(facts.queue.personFlag ? { personFlag: facts.queue.personFlag } : {}), quote: quoted })
+    const child = system.start(line, { cwd: runDir, env: system.env, line: (text) => this.#log(key, run, text) })
+    run.children.push(child)
+    void child.exited.then((code) => {
+      if (!this.#live(key, run) || !run.children.includes(child)) return
+      run.children = []
+      /* Which process ended, by the exit file its wrapper wrote; none: the lease itself ended (the queue refused it). */
+      const ended = parts.find((part) => system.read(at(`${part.planned.name.replace(/[^a-z0-9.-]/g, '-')}.sh.exit`)) !== null)
+      if (ended) {
+        const exit = Number(system.read(at(`${ended.planned.name.replace(/[^a-z0-9.-]/g, '-')}.sh.exit`)))
+        this.#failed(run, { key: `process:${ended.planned.name}`, label: `Running ${ended.planned.name}` }, Number.isFinite(exit) ? exit : null, `${ended.planned.name}: `)
+        this.#set(key, run, { phase: 'failed', since: system.now(), views: [], why: `${ended.planned.name} stopped${exit ? ` (exit ${exit})` : ''}.` })
+      } else {
+        this.#failed(run, { key: 'lease', label: `Taking one lease of ${parts.length} ports` }, code)
+        this.#set(key, run, { phase: 'failed', since: system.now(), views: [], why: `The lease ended${code ? ` (exit ${code})` : ''}: ${run.state.log.at(-1) ?? 'the work queue said nothing'}`.slice(0, 600) })
+      }
+      void this.#report(key, run, 'auto')
+    })
+    /* Its ports, as the lease gave them: one per process, in order. */
+    const until = system.now() + (this.options.readyWithinMs ?? 180_000)
+    let given: number[] = []
+    while (system.now() < until) {
+      if (!this.#live(key, run) || !run.children.includes(child)) return null
+      given = (system.read(at('ports')) ?? '').trim().split(/\s+/).map(Number).filter((n) => Number.isInteger(n) && n > 0)
+      if (given.length >= parts.length) break
+      await system.pause(500)
+    }
+    if (given.length < parts.length) throw new Error(`The lease of ${parts.length} ports was not given: the work queue may be full. Press Try again later.`)
+    const ports: Record<string, number> = {}
+    parts.forEach((part, index) => (ports[part.planned.name] = given[index]!))
+    for (const part of parts) {
+      const { planned, root, owner, tools } = part
+      const name = planned.name.replace(/[^a-z0-9.-]/g, '-')
+      const port = ports[planned.name]!
+      const env = { ...scratchEnv(scratch, system.env), ...tools.env, ...facts.caches(owner), ...envOf(planned, owner, { ports, scratch, root }) }
+      const assigned = Object.entries(env)
+        .filter(([variable]) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(variable))
+        .map(([variable, value]) => `${variable}=${quoted(value)}`)
+      system.write(at(`${name}.sh`), ['#!/bin/sh', `cd ${quoted(root)} || exit 1`, `exec env -i ${assigned.join(' ')} ${planned.process.port}=${port} sh -c ${quoted(tools.wrap(planned.process.start))}`, ''].join('\n'))
+      const up = await this.#step(key, run, { key: `process:${planned.name}`, label: `Starting ${planned.name}` }, async () => {
+        if (!(await this.#tell(key, run, child, at('next'), `${name} ${at(`${name}.sh`)}`))) return null
+        const ready = `http://127.0.0.1:${port}${planned.process.ready}`
+        this.#log(key, run, `${planned.name}: waiting for ${ready} to answer`)
+        if (!(await this.#ready(key, run, ready))) {
+          if (!this.#live(key, run)) return null
+          throw new Error(`${planned.name} did not answer at ${ready}.`)
+        }
+        return port
+      })
+      if (up === null) return null
+    }
+    await this.#tell(key, run, child, at('next'), 'end -')
+    return ports
+  }
+
+  /** One line to the lease's script, through its pipe; tried again while it is between two reads. False: it is gone. */
+  async #tell(key: string, run: Run, child: Child, pipe: string, line: string): Promise<boolean> {
+    const { system } = this.options
+    for (let tries = 0; tries < 50; tries++) {
+      if (!this.#live(key, run) || !run.children.includes(child)) return false
+      if (system.signal(pipe, `${line}\n`)) return true
+      await system.pause(100)
+    }
+    return false
   }
 
   /** Keep this worktree warm, and remove the ones that fell off: their worktree, packages and scratch. */

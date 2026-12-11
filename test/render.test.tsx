@@ -142,6 +142,7 @@ describe('the page', () => {
       ],
       expected: { fetch: 1_000, 'install:0:cold': 64_000, 'process:web': 60_000 },
       log: ['→ Fetching #7', '→ Installing: bun install', 'bun install v1.4.4'],
+      takes: '3 ports in one Queue lease, as yours (not counted against agents)',
     })
     await settle()
     expect(page.container.querySelector('[data-starting] .try-bottle')).not.toBeNull()
@@ -149,6 +150,7 @@ describe('the page', () => {
     expect(page.container.querySelector('[data-progress-said]')!.getAttribute('data-progress-said')).toBe('Step 2 of 3: Installing: bun install · about 2 min left')
     expect(page.container.querySelector('[data-progress-left]')!.textContent).toBe('about 2 min left')
     expect(page.container.querySelector('[data-starting-log] summary')!.textContent).toContain('bun install v1.4.4')
+    expect(page.container.querySelector('[data-takes]')!.textContent).toBe('Takes 3 ports in one Queue lease, as yours (not counted against agents).')
   })
 
   test('running: Open data folder and Show <file> act only on the person’s press, and the file is shown as text', async () => {

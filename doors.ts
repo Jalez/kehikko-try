@@ -33,7 +33,7 @@ export async function queueFor(project: string): Promise<QueueLines | null> {
   if (!found.ok) return null
   for (const provider of found.data.providers ?? []) {
     const queue = serviceDescriptor('work.queue', provider.descriptor)
-    if (queue) return { name: queue.name, ...(queue.lease ? { lease: queue.lease } : {}), ...(queue.run.install ? { install: queue.run.install } : {}) }
+    if (queue) return { name: queue.name, ...(queue.lease ? { lease: queue.lease } : {}), ...(queue.run.install ? { install: queue.run.install } : {}), ...(queue.personFlag ? { personFlag: queue.personFlag } : {}) }
   }
   return null
 }

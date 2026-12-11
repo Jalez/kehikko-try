@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch as fsWatch, writeFileSync, type FSWatcher } from 'node:fs'
+import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, watch as fsWatch, writeFileSync, writeSync, type FSWatcher } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -46,6 +46,11 @@ export interface System {
    * Returns the stop. For noticing a recipe written after a press; nothing is run on what is heard.
    */
   watch(files: readonly string[], heard: () => void): () => void
+  /**
+   * Write one line to a named pipe without waiting for a reader: false when nobody reads it now (the script holding
+   * a try's lease is between two reads, or gone). Never blocks.
+   */
+  signal(pipe: string, text: string): boolean
   /** The folders directly in `path`, with when each was last changed (ms). */
   folders(path: string): { name: string; at: number }[]
   /** Where runs keep their scratch: under the temporary folder. */
@@ -162,6 +167,18 @@ export function realSystem(): System {
       return () => {
         stopped = true
         for (const one of watchers) one.close()
+      }
+    },
+    signal(pipe, text) {
+      let fd: number | null = null
+      try {
+        fd = openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK)
+        writeSync(fd, text)
+        return true
+      } catch {
+        return false
+      } finally {
+        if (fd !== null) closeSync(fd)
       }
     },
     folders(path) {
