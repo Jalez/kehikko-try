@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path'
 
 import { askHost, establishBuild, mintTicket, refuseTicket, type Reply, type Stream } from 'kehikot-module-protocol/serve'
-import { KEHIKKO_KEY, manifestSchema, serviceDescriptor, type Manifest } from 'kehikot-module-protocol'
+import { KEHIKKO_KEY, PRESS_PASS, manifestSchema, serviceDescriptor, type Manifest } from 'kehikot-module-protocol'
 
 import { DECLARED, ID, VERSION } from './manifest.ts'
 import { changeSchema, readTry, TRY_TOOLS, type Tool } from './server/door.ts'
@@ -33,7 +33,7 @@ export async function queueFor(project: string): Promise<QueueLines | null> {
   if (!found.ok) return null
   for (const provider of found.data.providers ?? []) {
     const queue = serviceDescriptor('work.queue', provider.descriptor)
-    if (queue) return { name: queue.name, ...(queue.lease ? { lease: queue.lease } : {}), ...(queue.run.install ? { install: queue.run.install } : {}) }
+    if (queue) return { name: queue.name, ...(queue.lease ? { lease: queue.lease } : {}), ...(queue.run.install ? { install: queue.run.install } : {}), ...(queue.personFlag ? { personFlag: queue.personFlag } : {}) }
   }
   return null
 }
@@ -162,7 +162,9 @@ export async function answer(
     if (path === '/api/try') {
       const change = changeSchema.safeParse(body.change)
       if (!change.success) return bad('Say which pull or merge request to try.')
-      void tries.try(place.project, place.kehikko, change.data)
+      /* The host's pass for the person's own press (protocol 2.170.0), kept for the lease: Queue asks the host about it. */
+      const personPass = typeof body.personPass === 'string' && PRESS_PASS.test(body.personPass) ? body.personPass : null
+      void tries.try(place.project, place.kehikko, change.data, personPass)
       return ok({ ok: true })
     }
     if (path === '/api/stop') {

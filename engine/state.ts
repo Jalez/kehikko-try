@@ -53,11 +53,13 @@ export interface TryState {
   failure: Failure | null
   /** The recipe in use and where it came from, once read. */
   recipe: { text: string; from: RecipeFrom } | null
+  /** What it takes of the work queue, said before it starts: "3 ports in one Queue lease, as yours" (Jalez/kehikko#779). */
+  takes: string | null
   /** What became of telling the kehikko's agent about this failure: by itself once, or on the person's press. */
   reported: { by: 'auto' | 'person'; outcome: 'sent' | 'declined'; why: string } | null
 }
 
-export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null, failure: null, recipe: null, reported: null }
+export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null, failure: null, recipe: null, reported: null, takes: null }
 
 /** The warm list after `key` was tried: it first, at most `most`; and what fell off, to remove. */
 export function warmAfter(list: readonly string[], key: string, most: number = WARM_MOST): { list: string[]; dropped: string[] } {

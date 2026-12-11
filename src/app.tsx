@@ -80,12 +80,13 @@ function useChoice(host: Host): { choice: Choice; rows: readonly TrackerRow[] } 
 }
 
 export function App() {
-  const pressRef = useRef<(item: string, value: unknown) => string | void>(() => undefined)
-  const host = useKehikot({ onPress: ({ item, value }) => pressRef.current(item, value) })
+  const pressRef = useRef<(item: string, value: unknown, pass?: string) => string | void>(() => undefined)
+  /* `pass`: the host's proof that the person pressed with their own click (protocol 2.170.0); handed on with a Try. */
+  const host = useKehikot({ onPress: ({ item, value, pass }) => pressRef.current(item, value, pass) })
   return <Screen host={host} server={realServer} pressRef={pressRef} />
 }
 
-export function Screen({ host, server, pressRef }: { host: Host; server: Server; pressRef?: { current: (item: string, value: unknown) => string | void } }) {
+export function Screen({ host, server, pressRef }: { host: Host; server: Server; pressRef?: { current: (item: string, value: unknown, pass?: string) => string | void } }) {
   const standing = useServerStanding()
   const cover = coverFor({ ...host, server: standing }, { project: true })
   const { choice, rows } = useChoice(host)
@@ -164,17 +165,19 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
   )
 
   const press = useCallback(
-    (item: string, value: unknown): string | void => {
+    (item: string, value: unknown, pass?: string): string | void => {
       const asked = pressed(item, value, state)
+      /* The host's pass for the person's own press, handed to the server with the Try it starts: its lease is theirs. */
+      const proof = pass ? { personPass: pass } : {}
       if (typeof asked === 'string') return asked
       if (asked.act === 'try') {
         if (!target) return noTarget
-        void act('api/try', { change: target })
+        void act('api/try', { change: target, ...proof })
       } else if (asked.act === 'stop') void act('api/stop')
       else if (asked.act === 'fix') void act('api/report')
       else if (asked.act === 'refresh') {
         if (!tried) return 'Nothing has been tried yet.'
-        void act('api/try', { change: latest ?? tried })
+        void act('api/try', { change: latest ?? tried, ...proof })
       } else void open(asked.at)
     },
     [state, target, noTarget, act, tried, latest, open],

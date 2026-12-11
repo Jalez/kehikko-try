@@ -48,14 +48,14 @@ describe('the page', () => {
   test('one change picked: Try is pressable, and a press posts it', async () => {
     const { host, headers } = makeHost(['gh#7'], [row('gh#7', 7)])
     const { server, posted } = makeServer()
-    const press = { current: (_item: string, _value: unknown): string | void => undefined }
+    const press = { current: (_item: string, _value: unknown, _pass?: string): string | void => undefined }
     render(<Screen host={host} server={server} pressRef={press} />)
     await settle()
     const last = headers.at(-1) as { id: string; disabled?: string | null }[]
     expect(last.find((one) => one.id === 'try')!.disabled).toBeNull()
-    act(() => void press.current('try', undefined))
+    act(() => void press.current('try', undefined, 'P'.repeat(32)))
     await settle()
-    expect(posted[0]).toMatchObject({ path: 'api/try', body: { project: '/p/app', kehikko: 'main', change: { number: 7 } } })
+    expect(posted[0]).toMatchObject({ path: 'api/try', body: { project: '/p/app', kehikko: 'main', change: { number: 7 }, personPass: 'P'.repeat(32) } })
   })
 
   test('several picked: says so and offers them; nothing is guessed', async () => {
@@ -142,6 +142,7 @@ describe('the page', () => {
       ],
       expected: { fetch: 1_000, 'install:0:cold': 64_000, 'process:web': 60_000 },
       log: ['→ Fetching #7', '→ Installing: bun install', 'bun install v1.4.4'],
+      takes: '3 ports in one Queue lease, as yours (not counted against agents)',
     })
     await settle()
     expect(page.container.querySelector('[data-starting] .try-bottle')).not.toBeNull()
@@ -149,6 +150,7 @@ describe('the page', () => {
     expect(page.container.querySelector('[data-progress-said]')!.getAttribute('data-progress-said')).toBe('Step 2 of 3: Installing: bun install · about 2 min left')
     expect(page.container.querySelector('[data-progress-left]')!.textContent).toBe('about 2 min left')
     expect(page.container.querySelector('[data-starting-log] summary')!.textContent).toContain('bun install v1.4.4')
+    expect(page.container.querySelector('[data-takes]')!.textContent).toBe('Takes 3 ports in one Queue lease, as yours (not counted against agents).')
   })
 
   test('running: Open data folder and Show <file> act only on the person’s press, and the file is shown as text', async () => {

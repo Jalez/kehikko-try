@@ -64,6 +64,7 @@ const STATES: Record<string, TryState> = {
       { key: 'process:web', label: 'Starting web' },
     ],
     expected: { fetch: 2_000, 'checkout:new': 5_000, 'install:0:cold': 95_000, 'process:api': 20_000, 'process:web': 12_000 },
+    takes: '3 ports in one Queue lease, as yours (not counted against agents)',
     log: ['→ Fetching #91', '→ Making the worktree try-gh-91', '→ Installing: bun install --frozen-lockfile', 'bun install v1.4.4 (38afee6c8)', 'Resolving dependencies', 'Resolved, downloaded and extracted [1204]'],
   },
   first: {

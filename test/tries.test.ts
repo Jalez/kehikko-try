@@ -23,7 +23,7 @@ const RECIPE = JSON.stringify({
   views: [{ name: 'App', process: 'web' }],
 })
 
-function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: string; heads?: Record<string, string>; ignored?: boolean; managers?: Record<string, string>; tools?: string[]; installExit?: number } = {}) {
+function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: string; heads?: Record<string, string>; ignored?: boolean; managers?: Record<string, string>; tools?: string[]; installExit?: number; refuseLease?: string } = {}) {
   const managers: Record<string, string> = options.managers ?? {}
   const installExit = options.installExit ?? 0
   const files = new Map<string, string>()
@@ -32,6 +32,8 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
   const started: { line: string; env: Record<string, string>; child: Child & { end(code: number): void } }[] = []
   let clock = 1_000
   const watchers: (() => void)[] = []
+  const signals: { pipe: string; text: string }[] = []
+  const refuseLease = options.refuseLease ?? null
   let stopped = 0
   const ignored = options.ignored ?? false
   let port = 5280
@@ -76,11 +78,22 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
       if (args[0] === 'checkout') return (files.set(`${cwd}/HEAD`, args[3]!), yes())
       return yes()
     },
-    start(line, { env }) {
+    start(line, { env, line: say }) {
       let end: (code: number | null) => void = () => {}
       const exited = new Promise<number | null>((done) => (end = done))
       const script = /sh '?([^' ]+\.sh)'?/.exec(line)![1]!
       const portFile = script.replace(/\.sh$/, '.port')
+      /* One lease for every process (2.170.0): the supervisor says its ports, unless the queue refuses. */
+      const many = /--ports (\d+)/.exec(line)
+      if (many) {
+        const child = { pid: 1, exited, stop: () => end(null), end: (code: number) => end(code) }
+        started.push({ line, env, child })
+        if (refuseLease) {
+          say(refuseLease)
+          void Promise.resolve().then(() => end(75))
+        } else files.set(script.replace(/try\.sh$/, 'ports'), Array.from({ length: Number(many[1]) }, (_, at) => port + at).join(' '))
+        return child
+      }
       const child = {
         pid: 1,
         exited,
@@ -96,6 +109,7 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
     pause: async () => {
       clock += 500
     },
+    signal: (pipe, text) => (signals.push({ pipe, text }), true),
     watch: (_paths, heard) => {
       watchers.push(heard)
       return () => void (stopped += 1)
@@ -113,7 +127,7 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
     now: () => clock,
     env: { PATH: '/usr/bin', HOME: '/Users/real', KEHIKOT_ORIGINS: 'http://127.0.0.1:4181', GH_TOKEN: 'secret' },
   }
-  return { system, files, folders, ran, started, watchers, stopped: () => stopped }
+  return { system, files, folders, ran, started, watchers, signals, stopped: () => stopped }
 }
 
 const QUEUE: QueueLines = { name: 'Queue', lease: "q lease dev --label {label} -- sh -c {command}", install: 'q run --kind task -- {command}' }
@@ -420,6 +434,66 @@ describe('a failure told to the kehikko’s agent (Jalez/kehikko#777)', () => {
     expect(reports.length).toBe(0)
     expect(tries.state(Tries.key(TOP, null)).reported?.outcome).toBe('declined')
     expect(computer.started).toEqual([])
+  })
+})
+
+describe('one lease for the whole try (Jalez/kehikko#779)', () => {
+  const ONE: QueueLines = { name: 'Queue', lease: 'q lease dev --label {label} --ports {ports} {person} -- sh -c {command}', personFlag: '--person', install: 'q run --kind task -- {command}' }
+
+  test('every process in ONE lease with as many ports as they need, the person’s with the host’s pass; started in order, each after the one before answers', async () => {
+    const computer = fake()
+    const { tries } = engine(computer, ONE)
+    const pass = 'P'.repeat(32)
+    await tries.try(TOP, 'main', change, pass)
+    const state = tries.state(KEY)
+    expect(state.phase).toBe('running')
+    expect(computer.started.length).toBe(1)
+    expect(computer.started[0]!.line).toMatch(new RegExp(`^q lease dev --label 'Try #7 Seven' --ports 2 --person ${pass} -- sh -c 'sh .*try\\.sh'$`))
+    expect(computer.signals.map((one) => one.text.split(' ')[0])).toEqual(['api', 'web', 'end'])
+    expect(state.views).toEqual([{ name: 'App', url: 'http://127.0.0.1:5281/' }])
+    const web = [...computer.files.entries()].find(([path]) => path.endsWith('/run/web.sh'))![1]
+    expect(web).toContain('HOST_PORT=5280')
+    expect(web).toContain('PORT=5281 sh -c')
+    expect(state.takes).toBe('2 ports in one Queue lease, as yours (not counted against agents)')
+    expect(state.log).toContain('Takes 2 ports in one Queue lease, as yours (not counted against agents).')
+  })
+
+  test('without the host’s pass the lease is not claimed as the person’s, and Try it says so', async () => {
+    const computer = fake()
+    const { tries } = engine(computer, ONE)
+    await tries.try(TOP, 'main', change)
+    expect(computer.started[0]!.line).not.toContain('--person')
+    expect(tries.state(KEY).takes).toBe('2 ports in one Queue lease')
+  })
+
+  test('a lease the queue refuses fails the try with the queue’s own words, told once', async () => {
+    const computer = fake({ refuseLease: 'kehikot-queue: All 1 dev-server slots are taken (agent dev on port 5280).' })
+    const { tries, reports } = engine(computer, ONE)
+    await tries.try(TOP, 'main', change)
+    await Bun.sleep(0)
+    const state = tries.state(KEY)
+    expect(state.phase).toBe('failed')
+    expect(state.failure).toMatchObject({ key: 'lease', exit: 75 })
+    expect(state.why).toContain('All 1 dev-server slots are taken')
+    expect(reports.length).toBe(1)
+  })
+
+  test('a process that ends ends the try, named with its exit code', async () => {
+    const computer = fake()
+    const { tries } = engine(computer, ONE)
+    await tries.try(TOP, 'main', change)
+    const web = [...computer.files.keys()].find((path) => path.endsWith('/run/web.sh'))!
+    computer.files.set(`${web}.exit`, '1')
+    computer.started[0]!.child.end(143)
+    await Bun.sleep(0)
+    expect(tries.state(KEY).failure).toMatchObject({ key: 'process:web', exit: 1 })
+  })
+
+  test('what it takes, in words, for each kind of queue', async () => {
+    const { takesSaid } = await import('../server/tries.ts')
+    expect(takesSaid(3, ONE)).toBe('3 ports in one Queue lease, as yours (not counted against agents)')
+    expect(takesSaid(3, QUEUE)).toBe('3 ports, one Queue lease each (this Queue leases one port per lease)')
+    expect(takesSaid(1, null)).toBe('1 port, free ones (no work queue leases ports here)')
   })
 })
 

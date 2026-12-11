@@ -45,6 +45,11 @@ export function Starting({ state, now }: { state: TryState; now: number }) {
           {step}
         </span>
       </p>
+      {state.takes ? (
+        <p className="w-full max-w-sm text-center text-xs text-muted-foreground" data-takes>
+          Takes {state.takes}.
+        </p>
+      ) : null}
       <details className="w-full max-w-full text-xs" data-starting-log>
         <summary className="flex min-w-0 cursor-pointer gap-1 text-muted-foreground">
           <span className="shrink-0">Log</span>
