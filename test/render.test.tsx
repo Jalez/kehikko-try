@@ -150,12 +150,12 @@ describe('the page', () => {
     expect(page.container.querySelector('[data-starting-log] summary')!.textContent).toContain('bun install v1.4.4')
   })
 
-  test('a draft is shown as text with Use this recipe; notes go only on Send', async () => {
+  test('a draft is shown as text, a guess with its notes, kept for the person or written; notes go only on Send', async () => {
     const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
     const { server, posted, say } = makeServer()
     const page = render(<Screen host={host} server={server} />)
     await settle()
-    say({ ...IDLE, phase: 'needs-recipe', change: row('gh#7', 7) as never, draft: { from: 'package.json\'s "dev" script.', recipe: { version: 1, install: [], processes: [{ name: 'app', start: '<b>x</b>', port: 'PORT', env: {}, ready: '/' }], views: [], data: [] } } })
+    say({ ...IDLE, phase: 'needs-recipe', change: row('gh#7', 7) as never, draft: { from: 'A guess from package.json\'s "dev" script.', guess: true, notes: ['A compose file names services (db).'], recipe: { version: 1, install: [], processes: [{ name: 'app', start: '<b>x</b>', port: 'PORT', env: {}, ready: '/' }], views: [], data: [], cache: [], files: [] } } })
     await settle()
     expect(page.container.querySelector('b')).toBeNull()
     expect(page.getByText(/<b>x<\/b>/)).toBeTruthy()
@@ -164,8 +164,9 @@ describe('the page', () => {
     fireEvent.click(page.getByText('Send'))
     await settle()
     expect(posted.find((one) => one.path === 'api/notes')!.body.text).toBe('Looks good')
-    fireEvent.click(page.getByText('Use this recipe'))
+    expect(page.getByText('A compose file names services (db).')).toBeTruthy()
+    fireEvent.click(page.getByText('Keep it for me'))
     await settle()
-    expect(posted.some((one) => one.path === 'api/accept')).toBe(true)
+    expect(posted.find((one) => one.path === 'api/accept')!.body.where).toBe('mine')
   })
 })

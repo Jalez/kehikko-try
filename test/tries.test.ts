@@ -22,12 +22,15 @@ const RECIPE = JSON.stringify({
   views: [{ name: 'App', process: 'web' }],
 })
 
-function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: string; heads?: Record<string, string> } = {}) {
+function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: string; heads?: Record<string, string>; ignored?: boolean } = {}) {
   const files = new Map<string, string>()
   const folders = new Map<string, number>()
   const ran: { argv: string[]; cwd: string; env?: Record<string, string> }[] = []
   const started: { line: string; env: Record<string, string>; child: Child & { end(code: number): void } }[] = []
   let clock = 1_000
+  const watchers: (() => void)[] = []
+  let stopped = 0
+  const ignored = options.ignored ?? false
   let port = 5280
   const heads = options.heads ?? { 7: 'a'.repeat(40), 8: 'b'.repeat(40), 9: 'c'.repeat(40) }
   const addTree = (dir: string, sha: string) => {
@@ -51,6 +54,7 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
       }
       if (cmd !== 'git') return yes()
       if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return yes(TOP)
+      if (args[0] === 'check-ignore') return { code: ignored ? 0 : 1, out: '', err: '' }
       if (args[0] === 'remote') return yes('origin\tgit@github.com:Jalez/app.git (fetch)\norigin\tgit@github.com:Jalez/app.git (push)')
       if (args[0] === 'fetch') return yes()
       if (args[0] === 'rev-parse' && args[1] === '--verify') return args[3] === 'refs/heads/space/auth^{commit}' ? yes('d'.repeat(40)) : { code: 1, out: '', err: '' }
@@ -84,6 +88,10 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
     pause: async () => {
       clock += 500
     },
+    watch: (_paths, heard) => {
+      watchers.push(heard)
+      return () => void (stopped += 1)
+    },
     read: (path) => files.get(path) ?? null,
     write: (path, text) => void files.set(path, text),
     exists: (path) => files.has(path) || folders.has(path),
@@ -97,7 +105,7 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
     now: () => clock,
     env: { PATH: '/usr/bin', HOME: '/Users/real', KEHIKOT_ORIGINS: 'http://127.0.0.1:4181', GH_TOKEN: 'secret' },
   }
-  return { system, files, folders, ran, started }
+  return { system, files, folders, ran, started, watchers, stopped: () => stopped }
 }
 
 const QUEUE: QueueLines = { name: 'Queue', lease: "q lease dev --label {label} -- sh -c {command}", install: 'q run --kind task -- {command}' }
@@ -269,6 +277,51 @@ describe('the starting phase, live (Jalez/kehikko#773)', () => {
     await tries.try(TOP, 'main', { ...change, ref: 'gh#8', number: 8 })
     const second = tries.state(KEY)
     expect(Object.keys(second.expected).length).toBeGreaterThan(0)
+  })
+})
+
+describe('recipes, more (Jalez/kehikko#773)', () => {
+  test('kehikot.try.json at the root is a recipe too', async () => {
+    const computer = fake({ recipe: null })
+    computer.files.set(`${TOP}-worktrees.noindex/try-gh-7/kehikot.try.json`, RECIPE)
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    expect(tries.state(KEY).phase).toBe('running')
+  })
+
+  test('kept for the person: written to Try it’s own store, never the repository, and read on the next try', async () => {
+    const computer = fake({ recipe: null, packageJson: JSON.stringify({ scripts: { dev: 'vite' } }) })
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    expect(await tries.accept(TOP, 'main', 'mine')).toBeNull()
+    const kept = [...computer.files.keys()].find((path) => path.includes('/try/recipes/'))
+    expect(kept).toBeDefined()
+    expect(computer.files.has(`${TOP}/.kehikot/try/recipe.json`)).toBe(false)
+    expect(tries.state(KEY).phase).toBe('running')
+  })
+
+  test('written to the repository: kehikot.try.json where it ignores .kehikot/', async () => {
+    const computer = fake({ recipe: null, packageJson: JSON.stringify({ scripts: { dev: 'vite' } }), ignored: true })
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    expect(await tries.accept(TOP, 'main', 'repository')).toBeNull()
+    expect(computer.files.get(`${TOP}/kehikot.try.json`)).toContain('"version": 1')
+    expect(computer.files.has(`${TOP}/.kehikot/try/recipe.json`)).toBe(false)
+  })
+
+  test('a recipe written after the press is noticed and said, never run on its own; the watch stops with the next try', async () => {
+    const computer = fake({ recipe: null })
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    expect(tries.state(KEY).found).toBe(false)
+    computer.files.set(`${TOP}/kehikot.try.json`, RECIPE)
+    for (const heard of computer.watchers) heard()
+    expect(tries.state(KEY).found).toBe(true)
+    expect(tries.state(KEY).phase).toBe('needs-recipe')
+    expect(computer.started).toEqual([])
+    await tries.try(TOP, 'main', change)
+    expect(computer.stopped()).toBe(1)
+    expect(tries.state(KEY).phase).toBe('running')
   })
 })
 

@@ -1,12 +1,12 @@
 import { dirname, basename, join } from 'node:path'
 
-import { TRY_RECIPE_FILE, WORK_COMMAND, scratchEnv, scratchFolders, type TryRecipe } from 'kehikot-module-protocol'
+import { TRY_RECIPE_FILE, TRY_RECIPE_FILES, WORK_COMMAND, scratchEnv, scratchFolders, type TryRecipe } from 'kehikot-module-protocol'
 
 import { draftRecipe, envOf, planOf, readRecipe, recipeText, viewsAt } from '../engine/recipe.ts'
 import { BRANCH, TRIED_FOLDER, headRefOf, keptRefOf, remoteFor, remoteForRepo, slugOf, type Change } from '../engine/refs.ts'
 import { BUSY, IDLE, WARM_MOST, changeSaid, warmAfter, type TryState } from '../engine/state.ts'
 import { folderKey, quoted, type Child, type System } from './system.ts'
-import { Timings } from './timings.ts'
+import { Timings, tryDir } from './timings.ts'
 import type { PlannedStep } from '../engine/progress.ts'
 
 /**
@@ -48,6 +48,8 @@ interface Run {
   children: Child[]
   /** Set when Stop or a switch ended it, so an exit that follows is not called a failure. */
   ending: boolean
+  /** While it waits for a recipe: stops watching for one to appear. */
+  unwatch: (() => void) | null
   /** The repository's timing key, once its folder is known. */
   repo: string | null
   /** A log line waits to be told with the next ones (`#log`). */
@@ -118,6 +120,8 @@ export class Tries {
     const run = this.#runs.get(key)
     if (!run) return
     run.ending = true
+    run.unwatch?.()
+    run.unwatch = null
     for (const child of run.children) child.stop()
     run.children = []
     if (run.state.phase === 'idle' || run.state.phase === 'needs-recipe') return
@@ -134,7 +138,7 @@ export class Tries {
     const key = Tries.key(project, kehikko)
     this.stop(key)
     const { system } = this.options
-    const run: Run = { id: this.#next++, state: { ...IDLE, change, phase: 'fetching', since: system.now() }, children: [], ending: false, repo: null, telling: null }
+    const run: Run = { id: this.#next++, state: { ...IDLE, change, phase: 'fetching', since: system.now() }, children: [], ending: false, repo: null, telling: null, unwatch: null }
     this.#runs.set(key, run)
     this.options.changed?.(key)
     try {
@@ -149,17 +153,42 @@ export class Tries {
   }
 
   /** The person accepted the draft: it becomes the recipe in their own checkout, where an agent can commit it. Then Try. */
-  async accept(project: string, kehikko: string | null): Promise<string | null> {
+  /**
+   * The person accepted the draft. `mine`: Try it keeps it for them, for this repository, in its own store, whatever
+   * the repository ignores (Jalez/kehikko#773). `repository`: it is written to their checkout where it can be
+   * committed: `.kehikot/try/recipe.json`, or `kehikot.try.json` at the root when the repository ignores `.kehikot/`.
+   * Then Try.
+   */
+  async accept(project: string, kehikko: string | null, where: 'mine' | 'repository' = 'repository'): Promise<string | null> {
     const key = Tries.key(project, kehikko)
     const run = this.#runs.get(key)
     if (!run || run.state.phase !== 'needs-recipe' || !run.state.draft || !run.state.change) return 'There is no draft to accept.'
+    const { system } = this.options
     const top = await this.#top(project)
-    const file = join(top, TRY_RECIPE_FILE)
-    if (this.options.system.exists(file)) return `${TRY_RECIPE_FILE} is already in your checkout.`
-    this.options.system.folder(dirname(file))
-    this.options.system.write(file, recipeText(run.state.draft.recipe))
+    if (where === 'mine') {
+      const file = this.#mineFile(top)
+      system.folder(dirname(file))
+      system.write(file, recipeText(run.state.draft.recipe))
+    } else {
+      const ignored = (await system.run(['git', 'check-ignore', '-q', TRY_RECIPE_FILE], { cwd: top })).code === 0
+      const name = ignored ? TRY_RECIPE_FILES[1] : TRY_RECIPE_FILE
+      const file = join(top, name)
+      if (system.exists(file)) return `${name} is already in your checkout.`
+      system.folder(dirname(file))
+      system.write(file, recipeText(run.state.draft.recipe))
+    }
     await this.try(project, kehikko, run.state.change)
     return null
+  }
+
+  /** The recipe Try it keeps for the person for one repository (Jalez/kehikko#773): in its machine-level store. */
+  #mineFile(top: string): string {
+    return join(tryDir(this.options.system.env), 'recipes', `${folderKey(top)}.json`)
+  }
+
+  /** Every place a recipe may be for a try, in the order they are read: the branch's, the checkout's, the person's own. */
+  #recipePlaces(dir: string, top: string): string[] {
+    return [...TRY_RECIPE_FILES.map((name) => join(dir, name)), ...TRY_RECIPE_FILES.map((name) => join(top, name)), this.#mineFile(top)]
   }
 
   /** The tracker read the change again: mark "New commits" when its head moved. Never restarts anything. */
@@ -237,12 +266,28 @@ export class Tries {
     this.#set(key, run, { warm })
     if (!this.#live(key, run)) return
 
-    /* The recipe: the branch's own, else the one in the person's checkout, else a draft to accept. */
-    const own = readRecipe(system.read(join(dir, TRY_RECIPE_FILE))) ?? readRecipe(system.read(join(top, TRY_RECIPE_FILE)))
+    /* The recipe: the branch's own (either committed place), else the person's checkout's, else the one Try it keeps
+       for them, else a draft to accept. */
+    const places = this.#recipePlaces(dir, top)
+    const own = places.reduce<ReturnType<typeof readRecipe>>((found, path) => found ?? readRecipe(system.read(path)), null)
     if (own === null) {
       const lockfiles = ['bun.lock', 'bun.lockb', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json'].filter((name) => system.exists(join(dir, name)))
-      const draft = draftRecipe({ packageJson: system.read(join(dir, 'package.json')), procfile: system.read(join(dir, 'Procfile')), lockfiles })
-      this.#set(key, run, { phase: 'needs-recipe', since: system.now(), draft })
+      const read = (name: string) => system.read(join(dir, name))
+      const draft = draftRecipe({
+        packageJson: read('package.json'),
+        procfile: read('Procfile'),
+        lockfiles,
+        readme: read('README.md'),
+        contributing: read('CONTRIBUTING.md'),
+        turbo: read('turbo.json'),
+        compose: read('compose.yaml') ?? read('compose.yml') ?? read('docker-compose.yml') ?? read('docker-compose.yaml'),
+      })
+      this.#set(key, run, { phase: 'needs-recipe', since: system.now(), draft, found: false })
+      /* A recipe written after the press is noticed, and said, never run on its own: "Recipe found: press Try again". */
+      run.unwatch = system.watch(places, () => {
+        if (this.#runs.get(key) !== run || run.state.found) return
+        if (places.some((path) => readRecipe(system.read(path))?.ok === true)) this.#set(key, run, { found: true })
+      })
       return
     }
     if (!own.ok) throw new Error(own.why)

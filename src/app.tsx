@@ -220,13 +220,25 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
               </section>
             ) : null}
 
-            {state.phase === 'needs-recipe' && state.draft ? (
+            {state.phase === 'needs-recipe' && state.draft && !state.found ? (
               <section className="flex flex-col gap-2" aria-label="Draft recipe">
-                <p className="text-muted-foreground break-words">From {state.draft.from} Nothing runs until you accept it.</p>
+                <p className="text-muted-foreground break-words">{state.draft.from} Check it: nothing runs until you accept it.</p>
+                {state.draft.notes.length > 0 ? (
+                  <ul className="list-disc pl-4 text-xs text-muted-foreground" aria-label="What else the repository says">
+                    {state.draft.notes.map((note) => (
+                      <li key={note} className="break-words">
+                        {note}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
                 <pre className="max-h-48 overflow-auto rounded border p-2 text-xs">{recipeText(state.draft.recipe)}</pre>
-                <div>
-                  <Button size="sm" onClick={() => void act('api/accept')}>
-                    Use this recipe
+                <div className="flex flex-wrap gap-2">
+                  <Button size="sm" onClick={() => void act('api/accept', { where: 'mine' })} title="Try it keeps this recipe for you, for this repository; nothing is written to the repository.">
+                    Keep it for me
+                  </Button>
+                  <Button size="sm" variant="outline" onClick={() => void act('api/accept', { where: 'repository' })} title="Written to your checkout to commit: .kehikot/try/recipe.json, or kehikot.try.json where the repository ignores .kehikot/.">
+                    Write it to the repository
                   </Button>
                 </div>
               </section>

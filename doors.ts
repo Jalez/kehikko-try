@@ -159,7 +159,7 @@ export async function answer(
       return ok({ ok: true })
     }
     if (path === '/api/accept') {
-      const why = await tries.accept(place.project, place.kehikko)
+      const why = await tries.accept(place.project, place.kehikko, body.where === 'mine' ? 'mine' : 'repository')
       return why ? bad(why) : ok({ ok: true })
     }
     if (path === '/api/seen') {
