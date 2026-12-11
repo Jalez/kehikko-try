@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, watch as fsWatch, writeFileSync, type FSWatcher } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { free } from 'kehikot-module-protocol/serve'
 
@@ -41,6 +41,11 @@ export interface System {
   exists(path: string): boolean
   folder(path: string): void
   remove(path: string): void
+  /**
+   * Hear a change at any of these files (one appearing too): the folders they are in are watched, those that exist.
+   * Returns the stop. For noticing a recipe written after a press; nothing is run on what is heard.
+   */
+  watch(files: readonly string[], heard: () => void): () => void
   /** The folders directly in `path`, with when each was last changed (ms). */
   folders(path: string): { name: string; at: number }[]
   /** Where runs keep their scratch: under the temporary folder. */
@@ -121,6 +126,43 @@ export function realSystem(): System {
     },
     remove(path) {
       rmSync(path, { recursive: true, force: true })
+    },
+    watch(files, heard) {
+      /* Each file's nearest folder that is there: a folder made later (`.kehikot/try/`) is watched once it is. */
+      let watchers: FSWatcher[] = []
+      let stopped = false
+      const nearest = (file: string): string | null => {
+        let folder = dirname(file)
+        for (let up = 0; up < 4; up++) {
+          if (existsSync(folder)) return folder
+          const above = dirname(folder)
+          if (above === folder) return null
+          folder = above
+        }
+        return null
+      }
+      const arm = () => {
+        for (const one of watchers) one.close()
+        watchers = []
+        if (stopped) return
+        for (const folder of new Set(files.map(nearest).filter((one): one is string => one !== null))) {
+          try {
+            watchers.push(
+              fsWatch(folder, () => {
+                arm()
+                heard()
+              }),
+            )
+          } catch {
+            /* unreadable: a recipe there is found on the next press */
+          }
+        }
+      }
+      arm()
+      return () => {
+        stopped = true
+        for (const one of watchers) one.close()
+      }
     },
     folders(path) {
       try {

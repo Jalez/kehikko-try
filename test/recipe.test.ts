@@ -54,6 +54,22 @@ describe('a draft from what the repository says', () => {
     expect(draft.recipe.processes.map((one) => one.name)).toEqual(['web', 'worker'])
   })
 
+  test('a guess, said so; the README’s other root scripts become processes; compose, turbo and run lines become notes', () => {
+    const draft = draftRecipe({
+      packageJson: JSON.stringify({ scripts: { dev: 'turbo dev', dashboard: 'bun run apps/dashboard/server.ts', build: 'turbo build' } }),
+      lockfiles: ['bun.lock'],
+      readme: '## Run it\n\n```sh\nbun install\nbun run dev\nbun run dashboard\ndocker compose up -d db\n```\n',
+      turbo: JSON.stringify({ tasks: { dev: { persistent: true, cache: false } } }),
+      compose: 'services:\n  db:\n    image: postgres\n  redis:\n    image: redis\nvolumes:\n  data:\n',
+    })!
+    expect(draft.guess).toBe(true)
+    expect(draft.from).toStartWith('A guess from')
+    expect(draft.recipe.processes.map((one) => one.name)).toEqual(['app', 'dashboard'])
+    expect(draft.notes.some((note) => note.includes('db, redis'))).toBe(true)
+    expect(draft.notes.some((note) => note.includes('turbo dev'))).toBe(true)
+    expect(draft.notes).toContain('The README or CONTRIBUTING runs: docker compose up -d db')
+  })
+
   test('nothing to say: no draft', () => {
     expect(draftRecipe({})).toBeNull()
     expect(draftRecipe({ packageJson: JSON.stringify({ scripts: { build: 'tsc' } }) })).toBeNull()

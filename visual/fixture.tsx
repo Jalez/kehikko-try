@@ -17,7 +17,8 @@ import type { Host } from '../src/wire/use-kehikot.ts'
  *   ?case=first       the first try of a repository: no history, so the step count.
  *   ?case=running     running on three views, with notes and what it printed.
  *   ?case=moved       running, and the head moved: New commits.
- *   ?case=draft       no recipe: the draft to accept.
+ *   ?case=draft       no recipe: the guess to accept, with what else the repository says.
+ *   ?case=found       a recipe written after the press: press Try again.
  *   ?case=failed      a process stopped on its own.
  *   ?theme=dark       the `dark` class on <html>.
  */
@@ -86,8 +87,9 @@ const STATES: Record<string, TryState> = {
     ...IDLE,
     change,
     phase: 'needs-recipe',
-    draft: { from: 'package.json\'s "dev" script (Vite, told its port), installed with bun install --frozen-lockfile.', recipe: { version: 1, install: ['bun install --frozen-lockfile'], processes: [{ name: 'app', start: 'bun run dev -- --host 127.0.0.1 --port "$PORT" --strictPort', port: 'PORT', env: {}, ready: '/' }], views: [], data: [] } },
+    draft: { from: 'A guess from package.json\'s "dev" script, and "dashboard", which the README runs too, installed with bun install --frozen-lockfile.', guess: true, notes: ['A compose file names services (db, redis). Start the ones the app needs, or add them as processes.', 'turbo.json has a persistent dev task: "turbo dev" starts every package\'s dev server, each on its own port.'], recipe: { version: 1, install: ['bun install --frozen-lockfile'], processes: [{ name: 'app', start: 'bun run dev -- --host 127.0.0.1 --port "$PORT" --strictPort', port: 'PORT', env: {}, ready: '/' }], views: [], data: [], cache: [], files: [] } },
   },
+  found: { ...IDLE, change, phase: 'needs-recipe', found: true },
   failed: { ...IDLE, change, phase: 'failed', why: 'web stopped (exit 1). Last said: web: error: Cannot find module \'@/canvas\'', log },
 }
 const selection = which === 'several' ? ['gh#91', 'gh#90'] : which === 'none' || which === 'branch' ? [] : ['gh#91']

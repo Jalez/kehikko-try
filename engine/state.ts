@@ -42,9 +42,11 @@ export interface TryState {
   plan: PlannedStep[]
   /** The usual time of each step of this repository that has a history, by key (`server/timings.ts`). */
   expected: Record<string, number>
+  /** While it waits for a recipe: one appeared, in the branch, the checkout or Try it's own keeping. */
+  found: boolean
 }
 
-export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {} }
+export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false }
 
 /** The warm list after `key` was tried: it first, at most `most`; and what fell off, to remove. */
 export function warmAfter(list: readonly string[], key: string, most: number = WARM_MOST): { list: string[]; dropped: string[] } {
@@ -113,8 +115,9 @@ export function lineSaid(state: TryState): string {
     case 'failed':
       return state.why ?? `${what} could not be started.`
     case 'needs-recipe':
+      if (state.found) return `Recipe found for ${what}: press Try again.`
       return state.draft
-        ? `${what} has no ${'.kehikot/try/recipe.json'}. Here is a draft from what the repository says; accept it to run it, or have an agent open a pull request with it.`
-        : `${what} has no .kehikot/try/recipe.json, and nothing in the repository says how to start it. Add a recipe to the repository.`
+        ? `${what} has no recipe. Here is a guess from what the repository says: check it, then keep it for yourself or write it to the repository for a pull request.`
+        : `${what} has no recipe (.kehikot/try/recipe.json or kehikot.try.json), and nothing in the repository says how to start it. Add one to the repository.`
   }
 }
