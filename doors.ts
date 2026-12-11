@@ -42,7 +42,18 @@ export async function queueFor(project: string): Promise<QueueLines | null> {
 
 const watchers = new Map<string, Set<(event: unknown) => void>>()
 
-let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell })
+/**
+ * A failed try told to the kehikko's agent (Jalez/kehikko#777): news to the kehikko's place (`messages.tell`), which
+ * the host hands only to that kehikko's agent module's sessions (its primary, `takesPlaceNews`). Plain text.
+ */
+export async function reportTo(project: string, kehikko: string, text: string): Promise<{ sent: boolean; why: string }> {
+  const told = await askHost('messages.tell', { to: { place: { kehikko } }, body: text, kind: 'report', thread: 'try-it' }, { module: ID, project })
+  if (!told.ok) return { sent: false, why: told.why }
+  const said = told.data as { outcome?: string; why?: string }
+  return said.outcome === 'sent' ? { sent: true, why: '' } : { sent: false, why: said.why || 'Kehikot did not send it.' }
+}
+
+let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell, report: reportTo })
 let system: System = tries.options.system
 
 function tell(key: string): void {
@@ -140,7 +151,7 @@ export async function answer(
     return ok({ ok: true, state: tries.state(Tries.key(place.project, place.kehikko)) })
   }
 
-  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/seen', '/api/notes', '/api/file', '/api/folder'].includes(path)) {
+  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report'].includes(path)) {
     const refused = refuseTicket(ticket, TICKET)
     if (refused) return refused
     if (!body) return bad('That was not a request.')
@@ -177,7 +188,12 @@ export async function answer(
       const opened = await system.run([process.platform === 'darwin' ? 'open' : 'xdg-open', data], { cwd: '/', env: system.env })
       return opened.code === 0 ? ok({ ok: true, path: data }) : bad(`The folder could not be opened: ${data}`, 502)
     }
-    if (path === '/api/seen') {
+    /* The person's "Fix with agent": the failure, told to the kehikko's agent again. */
+    if (path === '/api/report') {
+      const why = await tries.reportNow(key)
+      return why ? bad(why, 409) : ok({ ok: true })
+    }
+        if (path === '/api/seen') {
       tries.seen(key, body.moved === true)
       return ok({ ok: true })
     }

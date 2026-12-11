@@ -59,6 +59,15 @@ export function headerItems({ state, target, noTarget }: HeaderFacts): HeaderIte
       disabled: state.change && !busy ? null : state.change ? 'Wait until it has started.' : 'Nothing has been tried yet.',
     },
   ]
+  /* A failure, told to the kehikko's agent on the person's press (Jalez/kehikko#777): never an agent's. */
+  if (state.phase === 'failed') {
+    items.push({
+      kind: 'run',
+      id: 'fix',
+      label: 'Fix with agent',
+      result: state.reported?.outcome === 'sent' ? 'Sent' : null,
+    })
+  }
   if (state.phase === 'running' && state.views.length > 0) {
     items.push({
       kind: 'go',
@@ -71,13 +80,14 @@ export function headerItems({ state, target, noTarget }: HeaderFacts): HeaderIte
   return headerItemsSchema.parse(items)
 }
 
-export type Press = { act: 'try' } | { act: 'stop' } | { act: 'refresh' } | { act: 'view'; at: number }
+export type Press = { act: 'try' } | { act: 'stop' } | { act: 'refresh' } | { act: 'fix' } | { act: 'view'; at: number }
 
 /** What a press asks for, or a sentence saying why it was not taken. */
 export function pressed(item: string, value: unknown, state: TryState): Press | string {
   if (item === 'try') return { act: 'try' }
   if (item === 'stop') return { act: 'stop' }
   if (item === 'refresh') return { act: 'refresh' }
+  if (item === 'fix') return state.phase === 'failed' ? { act: 'fix' } : 'Nothing has failed, so there is nothing to send.'
   if (item === 'views') {
     const at = typeof value === 'string' && /^view-\d$/.test(value) ? Number(value.slice(5)) : -1
     return at >= 0 && at < state.views.length ? { act: 'view', at } : 'That view is not open any more.'

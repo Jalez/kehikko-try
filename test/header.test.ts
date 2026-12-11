@@ -42,6 +42,15 @@ describe('the header', () => {
     expect(options && 'options' in options ? options.options[0]!.label.length : 0).toBeLessThanOrEqual(LABEL_FIT)
   })
 
+  test('a failure offers Fix with agent, the person’s alone', () => {
+    const items = headerItems({ state: { ...IDLE, change, phase: 'failed' }, target: change, noTarget: '' })
+    const fix = items.find((one) => one.id === 'fix')!
+    expect(fix).toMatchObject({ kind: 'run', label: 'Fix with agent' })
+    expect('agents' in fix && fix.agents).toBeFalsy()
+    expect(pressed('fix', undefined, { ...IDLE, phase: 'failed' })).toEqual({ act: 'fix' })
+    expect(typeof pressed('fix', undefined, IDLE)).toBe('string')
+  })
+
   test('presses', () => {
     const state = { ...IDLE, change, phase: 'running' as const, views }
     expect(pressed('try', undefined, state)).toEqual({ act: 'try' })

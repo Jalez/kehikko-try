@@ -8,6 +8,7 @@ import { BUSY, IDLE, WARM_MOST, changeSaid, warmAfter, type TryState } from '../
 import { folderKey, quoted, type Child, type System } from './system.ts'
 import { Timings, tryDir } from './timings.ts'
 import type { PlannedStep } from '../engine/progress.ts'
+import { failureKey, reportOf, type RecipeFrom } from '../engine/report.ts'
 import { TOOL_FILES, cacheEnvOf, toolEnvOf, type Managers, type ToolEnv } from '../engine/environment.ts'
 
 /**
@@ -41,6 +42,21 @@ export interface TriesOptions {
   readyWithinMs?: number
   /** Where step timings are kept; default Try it's machine-level store (`timings.ts`). */
   timings?: Timings
+  /**
+   * Tell the kehikko's agent (Jalez/kehikko#777): the agent module's sessions at that kehikko, through the host
+   * (`messages.tell` to the kehikko's place). Plain text; it only tells.
+   */
+  report?(project: string, kehikko: string, text: string): Promise<{ sent: boolean; why: string }>
+}
+
+/** A step's failure, with the exit code a command ended with. */
+class StepFailed extends Error {
+  constructor(
+    message: string,
+    readonly exit: number | null,
+  ) {
+    super(message)
+  }
 }
 
 interface Run {
@@ -51,6 +67,11 @@ interface Run {
   ending: boolean
   /** While it waits for a recipe: stops watching for one to appear. */
   unwatch: (() => void) | null
+  /** Where it stands: its project and kehikko, for a report. */
+  project: string
+  kehikko: string | null
+  /** The failures already told to the agent by themselves (`failureKey`): each once. */
+  told: Set<string>
   /** The repository's timing key, once its folder is known. */
   repo: string | null
   /** A log line waits to be told with the next ones (`#log`). */
@@ -108,7 +129,14 @@ export class Tries {
     const startedAt = system.now()
     this.#log(key, run, `→ ${step.label}`)
     this.#set(key, run, { steps: [...run.state.steps, { ...step, startedAt, endedAt: null }] })
-    const out = await work()
+    let out: T
+    try {
+      out = await work()
+    } catch (error) {
+      /* The step that failed, kept for the report: its exit code, and what it printed since it began. */
+      if (this.#runs.get(key) === run && !run.ending) this.#failed(run, step, error instanceof StepFailed ? error.exit : null)
+      throw error
+    }
     if (this.#runs.get(key) !== run) return out
     const endedAt = system.now()
     this.#set(key, run, { steps: run.state.steps.map((one) => (one.key === step.key && one.endedAt === null ? { ...one, endedAt } : one)) })
@@ -139,7 +167,7 @@ export class Tries {
     const key = Tries.key(project, kehikko)
     this.stop(key)
     const { system } = this.options
-    const run: Run = { id: this.#next++, state: { ...IDLE, change, phase: 'fetching', since: system.now() }, children: [], ending: false, repo: null, telling: null, unwatch: null }
+    const run: Run = { id: this.#next++, state: { ...IDLE, change, phase: 'fetching', since: system.now() }, children: [], ending: false, repo: null, telling: null, unwatch: null, project, kehikko, told: new Set() }
     this.#runs.set(key, run)
     this.options.changed?.(key)
     try {
@@ -149,6 +177,7 @@ export class Tries {
         for (const child of run.children) child.stop()
         run.children = []
         this.#set(key, run, { phase: 'failed', since: system.now(), why: error instanceof Error ? error.message : String(error) })
+        void this.#report(key, run, 'auto')
       }
     }
   }
@@ -196,6 +225,44 @@ export class Tries {
   seen(key: string, moved: boolean): void {
     const run = this.#runs.get(key)
     if (run && run.state.moved !== moved) this.#set(key, run, { moved })
+  }
+
+  /** A step failed: its words, exit code and the lines the log has since it began (or that are its process's). */
+  #failed(run: Run, step: PlannedStep, exit: number | null, prefix: string | null = null): void {
+    const log = run.state.log
+    const began = log.lastIndexOf(`→ ${step.label}`)
+    const lines = (prefix ? log.filter((line) => line.startsWith(prefix)) : log.slice(began + 1)).slice(-30)
+    run.state = { ...run.state, failure: { key: step.key, label: step.label, exit, lines } }
+  }
+
+  /**
+   * Tell the kehikko's agent about a failed try (Jalez/kehikko#777): by itself once per failure (`auto`), or again on
+   * the person's press. Only the agent sessions at that kehikko hear it; it only tells.
+   */
+  async #report(key: string, run: Run, by: 'auto' | 'person'): Promise<void> {
+    const report = this.options.report
+    if (!report || run.state.phase !== 'failed') return
+    if (!run.kehikko) {
+      this.#set(key, run, { reported: { by, outcome: 'declined', why: 'This page names no kehikko, so there is no agent to tell.' } })
+      return
+    }
+    const once = failureKey(run.state, run.state.failure ?? { key: 'before-any-step' })
+    if (by === 'auto') {
+      if (run.told.has(once)) return
+      run.told.add(once)
+    }
+    const text = reportOf(run.state, run.project)
+    const answer = await report(run.project, run.kehikko, text).catch((error: unknown) => ({ sent: false, why: error instanceof Error ? error.message : String(error) }))
+    this.#set(key, run, { reported: { by, outcome: answer.sent ? 'sent' : 'declined', why: answer.why } })
+  }
+
+  /** The person's "Fix with agent": the same report, sent again whatever was sent before. */
+  async reportNow(key: string): Promise<string | null> {
+    const run = this.#runs.get(key)
+    if (!run || run.state.phase !== 'failed') return 'Nothing has failed, so there is nothing to send.'
+    if (!this.options.report) return 'This Try it cannot reach an agent.'
+    await this.#report(key, run, 'person')
+    return run.state.reported?.outcome === 'sent' ? null : (run.state.reported?.why ?? 'It was not sent.')
   }
 
   /** Whether this run is still the one for its kehikko and nobody stopped it. */
@@ -291,8 +358,15 @@ export class Tries {
       })
       return
     }
-    if (!own.ok) throw new Error(own.why)
+    /* Where it came from, for a report: the branch's two places, the checkout's two, then the person's own. */
+    const at = places.findIndex((path) => readRecipe(system.read(path)) !== null)
+    const from: RecipeFrom = at < 2 ? 'branch' : at < 4 ? 'checkout' : 'mine'
+    if (!own.ok) {
+      this.#set(key, run, { recipe: { text: system.read(places[at]!) ?? '', from } })
+      throw new Error(own.why)
+    }
     const recipe = own.recipe
+    this.#set(key, run, { recipe: { text: recipeText(recipe), from } })
 
     /* The app it is seen inside, from its own recipe, in a checkout of its own. */
     const queue = await this.options.queue(project)
@@ -447,10 +521,12 @@ export class Tries {
       const wrapped = tools.wrap(line)
       const argv = queue?.install ? ['sh', '-c', queue.install.replace(WORK_COMMAND, `sh -c ${quoted(wrapped)}`)] : ['sh', '-c', wrapped]
       /* Each line it prints is in the log as it prints it. */
-      const ran = await this.#step(key, run, { key: `${prefix}install:${at}:${warmth}`, label: `Installing: ${line}` }, () =>
-        system.run(argv, { cwd: dir, env: { ...system.env, ...tools.env, ...caches }, line: (text) => this.#log(key, run, text) }),
-      )
-      if (ran.code !== 0) throw new Error(`${line} failed (exit ${ran.code}) in ${basename(dir)}.`)
+      /* A line that ends badly fails its own step, so the report names it with its exit code and lines. */
+      await this.#step(key, run, { key: `${prefix}install:${at}:${warmth}`, label: `Installing: ${line}` }, async () => {
+        const ran = await system.run(argv, { cwd: dir, env: { ...system.env, ...tools.env, ...caches }, line: (text) => this.#log(key, run, text) })
+        if (ran.code !== 0) throw new StepFailed(`${line} failed (exit ${ran.code}) in ${basename(dir)}.`, ran.code)
+        return ran
+      })
     }
     system.folder(home)
     system.write(stamp, `${sha}\n`)
@@ -503,12 +579,14 @@ export class Tries {
       for (const other of run.children) if (other !== child) other.stop()
       run.children = []
       const tail = run.state.log.slice(-3).join(' / ')
+      this.#failed(run, { key: `process:${name}`, label: `Running ${name}` }, code, `${name}: `)
       this.#set(key, run, {
         phase: 'failed',
         since: system.now(),
         views: [],
         why: `${name} stopped${code ? ` (exit ${code})` : ''}.${tail ? ` Last said: ${tail}` : ''}`.slice(0, 600),
       })
+      void this.#report(key, run, 'auto')
     })
     /* Wait for the script to say its port. */
     const until = system.now() + (this.options.readyWithinMs ?? 180_000)

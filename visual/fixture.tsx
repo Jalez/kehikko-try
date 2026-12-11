@@ -90,7 +90,7 @@ const STATES: Record<string, TryState> = {
     draft: { from: 'A guess from package.json\'s "dev" script, and "dashboard", which the README runs too, installed with bun install --frozen-lockfile.', guess: true, notes: ['A compose file names services (db, redis). Start the ones the app needs, or add them as processes.', 'turbo.json has a persistent dev task: "turbo dev" starts every package\'s dev server, each on its own port.'], recipe: { version: 1, install: ['bun install --frozen-lockfile'], processes: [{ name: 'app', start: 'bun run dev -- --host 127.0.0.1 --port "$PORT" --strictPort', port: 'PORT', env: {}, ready: '/' }], views: [], data: [], cache: [], files: [] } },
   },
   found: { ...IDLE, change, phase: 'needs-recipe', found: true },
-  failed: { ...IDLE, change, phase: 'failed', why: 'web stopped (exit 1). Last said: web: error: Cannot find module \'@/canvas\'', log },
+  failed: { ...IDLE, change, phase: 'failed', failure: { key: 'install:0:cold', label: 'Installing: bun install --frozen-lockfile', exit: 1, lines: ['bun install v1.4.4 (38afee6c8)', 'error: lockfile had changes, but lockfile is frozen', 'note: try re-running without --frozen-lockfile and commit the updated lockfile'] }, reported: { by: 'auto', outcome: 'sent', why: '' }, why: 'web stopped (exit 1). Last said: web: error: Cannot find module \'@/canvas\'', log },
 }
 const selection = which === 'several' ? ['gh#91', 'gh#90'] : which === 'none' || which === 'branch' ? [] : ['gh#91']
 const host = {

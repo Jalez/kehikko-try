@@ -57,6 +57,8 @@ export function readTry(project: string, tries: readonly { kehikko: string; stat
     .map(({ kehikko, state }) => {
       const lines = [`Kehikko ${kehikko || '(none)'}: ${state.change ? changeSaid(state.change) : 'nothing tried'} — ${stateSaid(state, now) ?? 'idle'}.`, lineSaid(state)]
       if (state.sha) lines.push(`At commit ${state.sha.slice(0, 12)}.`)
+      if (state.failure) lines.push(`Failed step: ${state.failure.label}${state.failure.exit !== null ? ` (exit ${state.failure.exit})` : ''}.`)
+      if (state.recipe) lines.push(`Recipe from ${state.recipe.from === 'branch' ? 'the branch' : state.recipe.from === 'checkout' ? 'the person\'s checkout' : 'what Try it keeps for the person'}:`, state.recipe.text.trimEnd())
       for (const view of state.views) lines.push(`View "${view.name}": ${view.url}`)
       if (state.warm.length) lines.push(`Kept warm: ${state.warm.join(', ')}.`)
       if (state.draft) lines.push(`Draft recipe (${state.draft.from}) — commit it as .kehikot/try/recipe.json in a pull request of its own if the person wants it kept:`, recipeText(state.draft.recipe))

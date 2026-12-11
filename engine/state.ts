@@ -1,6 +1,7 @@
 import type { Change } from './refs.ts'
 import type { Draft, OpenView } from './recipe.ts'
 import type { PlannedStep, Step } from './progress.ts'
+import type { Failure, RecipeFrom } from './report.ts'
 
 /**
  * What a try is doing, as the server holds it and the page and an agent read it, and every word said about it.
@@ -48,9 +49,15 @@ export interface TryState {
   files: { name: string; path: string }[]
   /** The run's scratch folder, opened on the person's press ("Open data folder"); null before it runs. */
   data: string | null
+  /** The step that failed, its exit code and last lines (Jalez/kehikko#777); null unless it failed in a step. */
+  failure: Failure | null
+  /** The recipe in use and where it came from, once read. */
+  recipe: { text: string; from: RecipeFrom } | null
+  /** What became of telling the kehikko's agent about this failure: by itself once, or on the person's press. */
+  reported: { by: 'auto' | 'person'; outcome: 'sent' | 'declined'; why: string } | null
 }
 
-export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null }
+export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null, failure: null, recipe: null, reported: null }
 
 /** The warm list after `key` was tried: it first, at most `most`; and what fell off, to remove. */
 export function warmAfter(list: readonly string[], key: string, most: number = WARM_MOST): { list: string[]; dropped: string[] } {
