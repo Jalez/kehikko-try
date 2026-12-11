@@ -26,8 +26,8 @@ export interface Child {
 }
 
 export interface System {
-  /** Run to the end. `env` replaces the environment when given. */
-  run(argv: readonly string[], options: { cwd: string; env?: Record<string, string> }): Promise<Ran>
+  /** Run to the end. `env` replaces the environment when given; `line` hears each line it prints as it prints it. */
+  run(argv: readonly string[], options: { cwd: string; env?: Record<string, string>; line?(text: string): void }): Promise<Ran>
   /** Start a shell line that runs until stopped, in a process group of its own; each line it prints goes to `line`. */
   start(line: string, options: { cwd: string; env: Record<string, string>; line(text: string): void }): Child
   /** Whether something answers HTTP at this address. Any status is an answer. */
@@ -57,8 +57,12 @@ export function realSystem(): System {
         const child = spawn(argv[0]!, argv.slice(1), { cwd: options.cwd, env: options.env ?? (process.env as Record<string, string>), stdio: ['ignore', 'pipe', 'pipe'] })
         let out = ''
         let err = ''
-        child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString()))
-        child.stderr.on('data', (chunk: Buffer) => (err += chunk.toString()))
+        const heard = (chunk: Buffer) => {
+          if (!options.line) return
+          for (const text of chunk.toString().split(/\r?\n|\r/)) if (text.trim()) options.line(text.slice(0, 400))
+        }
+        child.stdout.on('data', (chunk: Buffer) => ((out += chunk.toString()), heard(chunk)))
+        child.stderr.on('data', (chunk: Buffer) => ((err += chunk.toString()), heard(chunk)))
         child.on('error', (error) => done({ code: 127, out, err: err + error.message }))
         child.on('close', (code) => done({ code: code ?? 1, out, err }))
       })

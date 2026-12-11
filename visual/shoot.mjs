@@ -28,7 +28,7 @@ async function answer(route) {
 
 const SIZES = [380, 280, 200]
 const THEMES = ['light', 'dark']
-const CASES = ['idle', 'several', 'none', 'branch', 'installing', 'running', 'moved', 'draft', 'failed']
+const CASES = ['idle', 'several', 'none', 'branch', 'installing', 'first', 'running', 'moved', 'draft', 'failed']
 
 const browser = await chromium.launch()
 const wrong = []

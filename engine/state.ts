@@ -1,5 +1,6 @@
 import type { Change } from './refs.ts'
 import type { Draft, OpenView } from './recipe.ts'
+import type { PlannedStep, Step } from './progress.ts'
 
 /**
  * What a try is doing, as the server holds it and the page and an agent read it, and every word said about it.
@@ -35,9 +36,15 @@ export interface TryState {
   warm: string[]
   /** The last lines a process or an install printed, for whoever wants to see why. */
   log: string[]
+  /** The steps taken so far while starting, the one running last (Jalez/kehikko#773). */
+  steps: Step[]
+  /** Every step this try will take, in order: the recipe's, or the last try's until it is read. */
+  plan: PlannedStep[]
+  /** The usual time of each step of this repository that has a history, by key (`server/timings.ts`). */
+  expected: Record<string, number>
 }
 
-export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [] }
+export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {} }
 
 /** The warm list after `key` was tried: it first, at most `most`; and what fell off, to remove. */
 export function warmAfter(list: readonly string[], key: string, most: number = WARM_MOST): { list: string[]; dropped: string[] } {

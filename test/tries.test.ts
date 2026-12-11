@@ -38,12 +38,17 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
     if (options.packageJson) files.set(`${dir}/package.json`, options.packageJson)
   }
   const system: System = {
-    async run(argv, { cwd, env }): Promise<Ran> {
+    async run(argv, options): Promise<Ran> {
+      const { cwd, env } = options
       ran.push({ argv: [...argv], cwd, ...(env ? { env } : {}) })
       const [cmd, ...args] = argv
       const yes = (out = ''): Ran => ({ code: 0, out, err: '' })
       if (cmd === 'touch') return (folders.set(args[0]!, clock++), yes())
-      if (cmd === 'sh') return yes('installed')
+      if (cmd === 'sh') {
+        options.line?.('Resolving dependencies')
+        options.line?.('installed 3 packages')
+        return yes('installed')
+      }
       if (cmd !== 'git') return yes()
       if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return yes(TOP)
       if (args[0] === 'remote') return yes('origin\tgit@github.com:Jalez/app.git (fetch)\norigin\tgit@github.com:Jalez/app.git (push)')
@@ -234,6 +239,36 @@ describe('the space’s own branch (protocol 2.166.0)', () => {
     await tries.try(TOP, 'main', branchTarget('space/gone', 'Gone'))
     expect(tries.state(KEY).phase).toBe('failed')
     expect(tries.state(KEY).why).toContain('There is no branch space/gone')
+  })
+})
+
+describe('the starting phase, live (Jalez/kehikko#773)', () => {
+  test('every step is in the steps and the log as it happens, install output line by line, and the plan is known once the recipe is', async () => {
+    const computer = fake()
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    const state = tries.state(KEY)
+    expect(state.steps.map((one) => one.key)).toEqual(['fetch', 'checkout:new', 'install:0:cold', 'process:api', 'process:web'])
+    expect(state.steps.every((one) => one.endedAt !== null)).toBe(true)
+    expect(state.plan.map((one) => one.key)).toEqual(['fetch', 'checkout:new', 'install:0:cold', 'process:api', 'process:web'])
+    expect(state.log).toContain('→ Installing: bun install --frozen-lockfile')
+    expect(state.log).toContain('installed 3 packages')
+    expect(state.log.some((one) => one.includes('waiting for http://127.0.0.1:5280/ to answer'))).toBe(true)
+  })
+
+  test('each step’s time is kept for the repository; the next try starts with the plan and the usual times', async () => {
+    const computer = fake()
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    const stored = [...computer.files.entries()].find(([path]) => path.endsWith('/timings.json'))
+    expect(stored).toBeDefined()
+    const read = JSON.parse(stored![1]) as { repos: Record<string, { steps: Record<string, number[]>; plan: unknown[] }> }
+    const repo = Object.values(read.repos)[0]!
+    expect(Object.keys(repo.steps).sort()).toEqual(['checkout:new', 'fetch', 'install:0:cold', 'process:api', 'process:web'])
+    expect(repo.plan.length).toBe(5)
+    await tries.try(TOP, 'main', { ...change, ref: 'gh#8', number: 8 })
+    const second = tries.state(KEY)
+    expect(Object.keys(second.expected).length).toBeGreaterThan(0)
   })
 })
 

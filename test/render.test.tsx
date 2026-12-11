@@ -119,6 +119,36 @@ describe('the page', () => {
     expect(opened.length).toBe(3)
   })
 
+  test('starting: the bottle, a bar from the steps, the guess or the step count, and the log with its current line', async () => {
+    const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
+    const { server, say } = makeServer()
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    const now = Date.now()
+    say({
+      ...IDLE,
+      phase: 'installing',
+      since: now - 5_000,
+      change: row('gh#7', 7) as never,
+      steps: [
+        { key: 'fetch', label: 'Fetching #7', startedAt: now - 5_000, endedAt: now - 4_000 },
+        { key: 'install:0:cold', label: 'Installing: bun install', startedAt: now - 4_000, endedAt: null },
+      ],
+      plan: [
+        { key: 'fetch', label: 'Fetching #7' },
+        { key: 'install:0:cold', label: 'Installing: bun install' },
+        { key: 'process:web', label: 'Starting web' },
+      ],
+      expected: { fetch: 1_000, 'install:0:cold': 64_000, 'process:web': 60_000 },
+      log: ['→ Fetching #7', '→ Installing: bun install', 'bun install v1.4.4'],
+    })
+    await settle()
+    expect(page.container.querySelector('[data-starting] .try-bottle')).not.toBeNull()
+    expect(page.getByRole('progressbar').getAttribute('aria-valuenow')).not.toBe('0')
+    expect(page.container.querySelector('[data-progress-said]')!.textContent).toBe('Step 2 of 3: Installing: bun install · about 2 min left')
+    expect(page.container.querySelector('[data-starting-log] summary')!.textContent).toContain('bun install v1.4.4')
+  })
+
   test('a draft is shown as text with Use this recipe; notes go only on Send', async () => {
     const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
     const { server, posted, say } = makeServer()

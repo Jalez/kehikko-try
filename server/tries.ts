@@ -6,6 +6,8 @@ import { draftRecipe, envOf, planOf, readRecipe, recipeText, viewsAt } from '../
 import { BRANCH, TRIED_FOLDER, headRefOf, keptRefOf, remoteFor, remoteForRepo, slugOf, type Change } from '../engine/refs.ts'
 import { BUSY, IDLE, WARM_MOST, changeSaid, warmAfter, type TryState } from '../engine/state.ts'
 import { folderKey, quoted, type Child, type System } from './system.ts'
+import { Timings } from './timings.ts'
+import type { PlannedStep } from '../engine/progress.ts'
 
 /**
  * The engine: one try per kehikko, the worktrees kept warm per repository, and the processes of a run.
@@ -36,6 +38,8 @@ export interface TriesOptions {
   changed?(key: string): void
   /** How long a process may take to answer before the run is called failed, in ms. */
   readyWithinMs?: number
+  /** Where step timings are kept; default Try it's machine-level store (`timings.ts`). */
+  timings?: Timings
 }
 
 interface Run {
@@ -44,6 +48,10 @@ interface Run {
   children: Child[]
   /** Set when Stop or a switch ended it, so an exit that follows is not called a failure. */
   ending: boolean
+  /** The repository's timing key, once its folder is known. */
+  repo: string | null
+  /** A log line waits to be told with the next ones (`#log`). */
+  telling: ReturnType<typeof setTimeout> | null
 }
 
 const LOG_MOST = 60
@@ -52,7 +60,10 @@ const READY_EVERY_MS = 500
 export class Tries {
   #runs = new Map<string, Run>()
   #next = 1
-  constructor(readonly options: TriesOptions) {}
+  readonly #timings: Timings
+  constructor(readonly options: TriesOptions) {
+    this.#timings = options.timings ?? new Timings(options.system)
+  }
 
   /** The key one kehikko's try is kept under. */
   static key(project: string, kehikko: string | null): string {
@@ -74,9 +85,32 @@ export class Tries {
     this.options.changed?.(key)
   }
 
+  /** A line printed. Told with the lines that follow it within a tenth of a second: an install prints thousands. */
   #log(key: string, run: Run, text: string): void {
     if (this.#runs.get(key) !== run) return
     run.state = { ...run.state, log: [...run.state.log, text].slice(-LOG_MOST) }
+    if (run.telling) return
+    run.telling = setTimeout(() => {
+      run.telling = null
+      if (this.#runs.get(key) === run) this.options.changed?.(key)
+    }, 100)
+  }
+
+  /**
+   * One step of starting (Jalez/kehikko#773): said in the log and the steps as it begins, its time kept for this
+   * repository when it ends well, so the next try can guess what is left.
+   */
+  async #step<T>(key: string, run: Run, step: PlannedStep, work: () => Promise<T>): Promise<T> {
+    const { system } = this.options
+    const startedAt = system.now()
+    this.#log(key, run, `→ ${step.label}`)
+    this.#set(key, run, { steps: [...run.state.steps, { ...step, startedAt, endedAt: null }] })
+    const out = await work()
+    if (this.#runs.get(key) !== run) return out
+    const endedAt = system.now()
+    this.#set(key, run, { steps: run.state.steps.map((one) => (one.key === step.key && one.endedAt === null ? { ...one, endedAt } : one)) })
+    if (run.repo && !run.ending) this.#timings.took(run.repo, step.key, endedAt - startedAt)
+    return out
   }
 
   /** Stop what runs for this kehikko. The worktree stays warm. */
@@ -100,7 +134,7 @@ export class Tries {
     const key = Tries.key(project, kehikko)
     this.stop(key)
     const { system } = this.options
-    const run: Run = { id: this.#next++, state: { ...IDLE, change, phase: 'fetching', since: system.now() }, children: [], ending: false }
+    const run: Run = { id: this.#next++, state: { ...IDLE, change, phase: 'fetching', since: system.now() }, children: [], ending: false, repo: null, telling: null }
     this.#runs.set(key, run)
     this.options.changed?.(key)
     try {
@@ -162,6 +196,9 @@ export class Tries {
   async #go(key: string, run: Run, project: string, change: Change): Promise<void> {
     const { system } = this.options
     const top = await this.#top(project)
+    /* What the last try of this repository took, and how long each step usually takes: the guess until the recipe is read. */
+    run.repo = folderKey(top)
+    this.#set(key, run, { plan: this.#timings.plan(run.repo), expected: this.#timings.expected(run.repo) })
     const remotes = await this.#remotes(top)
     let sha: string
     if (change.local) {
@@ -174,8 +211,10 @@ export class Tries {
 
       /* Fetch the head the tracker keeps for the change (forks too), into a ref of our own: no branch moves. */
       const kept = keptRefOf(change)
-      await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+${headRefOf(change)}:${kept}`], top, `Could not fetch ${changeSaid(change)}`)
-      sha = await this.#git(['rev-parse', kept], top, 'Could not read the fetched head')
+      sha = await this.#step(key, run, { key: 'fetch', label: `Fetching ${changeSaid(change)}` }, async () => {
+        await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+${headRefOf(change)}:${kept}`], top, `Could not fetch ${changeSaid(change)}`)
+        return this.#git(['rev-parse', kept], top, 'Could not read the fetched head')
+      })
     }
     if (!this.#live(key, run)) return
 
@@ -185,10 +224,14 @@ export class Tries {
     const slug = slugOf(change)
     const dir = join(shelf, slug)
     if (system.exists(join(dir, '.git'))) {
-      await this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head')
+      await this.#step(key, run, { key: 'checkout:move', label: `Moving the worktree to ${sha.slice(0, 7)}` }, () =>
+        this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head'),
+      )
     } else {
       system.folder(shelf)
-      await this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, 'Could not make the worktree')
+      await this.#step(key, run, { key: 'checkout:new', label: `Making the worktree ${slug}` }, () =>
+        this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, 'Could not make the worktree'),
+      )
     }
     const warm = await this.#keepWarm(top, shelf, slug)
     this.#set(key, run, { warm })
@@ -209,15 +252,29 @@ export class Tries {
     const queue = await this.options.queue(project)
     let within: { recipe: TryRecipe; dir: string; sha: string } | null = null
     if (recipe.within) {
-      within = await this.#within(top, remotes, shelf, change, recipe.within)
+      const withinRecipe = recipe.within
+      within = await this.#step(key, run, { key: 'within', label: `Checking out ${withinRecipe.repo} at ${withinRecipe.ref}` }, () => this.#within(top, remotes, shelf, change, withinRecipe))
       if (!this.#live(key, run)) return
     }
 
     /* Install, once per commit per checkout, with the person's own environment (the package manager's cache). */
     const scratchHome = join(system.scratchBase, folderKey(top))
+    /* Now every step left is known: the plan, for the bar and the guess. */
+    const installs = (owner: TryRecipe, root: string, home: string, prefix: string): PlannedStep[] => {
+      if (system.read(join(home, 'installed'))?.trim() === (owner === recipe ? sha : within?.sha)) return []
+      const warmth = system.exists(join(root, 'node_modules')) ? 'warm' : 'cold'
+      return owner.install.map((line, at) => ({ key: `${prefix}install:${at}:${warmth}`, label: `Installing: ${line}` }))
+    }
+    const withinHome = within ? join(scratchHome, `within-${folderKey(within.dir)}`) : ''
+    const ahead: PlannedStep[] = [
+      ...(within ? installs(within.recipe, within.dir, withinHome, 'within-') : []),
+      ...installs(recipe, dir, join(scratchHome, slug), ''),
+      ...planOf(recipe, within?.recipe ?? null).map((planned) => ({ key: `process:${planned.name}`, label: `Starting ${planned.name}` })),
+    ]
+    this.#set(key, run, { plan: [...run.state.steps.map(({ key: k, label }) => ({ key: k, label })), ...ahead] })
     this.#set(key, run, { phase: 'installing', since: system.now() })
-    if (within) await this.#install(key, run, within.recipe, within.dir, within.sha, join(scratchHome, `within-${folderKey(within.dir)}`), queue)
-    await this.#install(key, run, recipe, dir, sha, join(scratchHome, slug), queue)
+    if (within) await this.#install(key, run, within.recipe, within.dir, within.sha, withinHome, queue, 'within-')
+    await this.#install(key, run, recipe, dir, sha, join(scratchHome, slug), queue, '')
     if (!this.#live(key, run)) return
 
     /* Start every process in order, each on its leased port, on one scratch. */
@@ -230,16 +287,23 @@ export class Tries {
       const root = planned.root === 'within' ? within!.dir : dir
       const owner = planned.root === 'within' ? within!.recipe : recipe
       const env = { ...scratchEnv(scratch, system.env), ...envOf(planned, owner, { ports, scratch, root }) }
-      const port = await this.#start(key, run, planned.name, planned.process.start, planned.process.port, env, root, runDir, queue, change)
-      if (port === null) return
-      ports[planned.name] = port
-      const ready = `http://127.0.0.1:${port}${planned.process.ready}`
-      if (!(await this.#ready(key, run, ready))) {
-        if (!this.#live(key, run)) return
-        throw new Error(`${planned.name} did not answer at ${ready}.`)
-      }
+      const up = await this.#step(key, run, { key: `process:${planned.name}`, label: `Starting ${planned.name}` }, async () => {
+        const port = await this.#start(key, run, planned.name, planned.process.start, planned.process.port, env, root, runDir, queue, change)
+        if (port === null) return null
+        const ready = `http://127.0.0.1:${port}${planned.process.ready}`
+        this.#log(key, run, `${planned.name}: waiting for ${ready} to answer`)
+        if (!(await this.#ready(key, run, ready))) {
+          if (!this.#live(key, run)) return null
+          throw new Error(`${planned.name} did not answer at ${ready}.`)
+        }
+        return port
+      })
+      if (up === null) return
+      ports[planned.name] = up
     }
     if (!this.#live(key, run)) return
+    /* What this try took is the next one's plan. */
+    if (run.repo) this.#timings.planned(run.repo, run.state.steps.map(({ key: k, label }) => ({ key: k, label })))
     this.#set(key, run, { phase: 'running', since: system.now(), views: viewsAt(recipe, within?.recipe ?? null, ports), why: null })
   }
 
@@ -294,15 +358,18 @@ export class Tries {
     return { recipe: read.recipe, dir, sha }
   }
 
-  async #install(key: string, run: Run, recipe: TryRecipe, dir: string, sha: string, home: string, queue: QueueLines | null): Promise<void> {
+  async #install(key: string, run: Run, recipe: TryRecipe, dir: string, sha: string, home: string, queue: QueueLines | null, prefix: string): Promise<void> {
     const { system } = this.options
     const stamp = join(home, 'installed')
     if (system.read(stamp)?.trim() === sha) return
-    for (const line of recipe.install) {
+    const warmth = system.exists(join(dir, 'node_modules')) ? 'warm' : 'cold'
+    for (const [at, line] of recipe.install.entries()) {
       if (!this.#live(key, run)) return
       const argv = queue?.install ? ['sh', '-c', queue.install.replace(WORK_COMMAND, `sh -c ${quoted(line)}`)] : ['sh', '-c', line]
-      const ran = await system.run(argv, { cwd: dir, env: system.env })
-      for (const text of `${ran.out}\n${ran.err}`.split('\n').filter((one) => one.trim()).slice(-20)) this.#log(key, run, text.slice(0, 400))
+      /* Each line it prints is in the log as it prints it. */
+      const ran = await this.#step(key, run, { key: `${prefix}install:${at}:${warmth}`, label: `Installing: ${line}` }, () =>
+        system.run(argv, { cwd: dir, env: system.env, line: (text) => this.#log(key, run, text) }),
+      )
       if (ran.code !== 0) throw new Error(`${line} failed (exit ${ran.code}) in ${basename(dir)}.`)
     }
     system.folder(home)

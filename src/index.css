@@ -140,3 +140,36 @@
     font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
   }
 }
+
+/* The Try it bottle while a try starts (Jalez/kehikko#773): bubbles rise inside it; none for reduced motion. */
+.try-bottle .try-bubble {
+  position: absolute;
+  bottom: 22%;
+  width: 5px;
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--primary);
+  opacity: 0;
+  animation: try-bubble 1.8s ease-in infinite;
+}
+
+@keyframes try-bubble {
+  0% {
+    transform: translateY(0) scale(0.6);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.8;
+  }
+  100% {
+    transform: translateY(-26px) scale(1);
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .try-bottle .try-bubble {
+    animation: none;
+    opacity: 0;
+  }
+}
