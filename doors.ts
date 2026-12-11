@@ -140,7 +140,7 @@ export async function answer(
     return ok({ ok: true, state: tries.state(Tries.key(place.project, place.kehikko)) })
   }
 
-  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/seen', '/api/notes'].includes(path)) {
+  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/seen', '/api/notes', '/api/file', '/api/folder'].includes(path)) {
     const refused = refuseTicket(ticket, TICKET)
     if (refused) return refused
     if (!body) return bad('That was not a request.')
@@ -161,6 +161,21 @@ export async function answer(
     if (path === '/api/accept') {
       const why = await tries.accept(place.project, place.kehikko, body.where === 'mine' ? 'mine' : 'repository')
       return why ? bad(why) : ok({ ok: true })
+    }
+    /* A file the recipe names, shown on the person's press only (first-run credentials): text, at most 64 KiB. */
+    if (path === '/api/file') {
+      const file = tries.state(key).files.find((one) => one.name === body.name)
+      if (!file) return bad('The recipe names no such file for this try.')
+      const text = system.read(file.path)
+      if (text === null) return bad(`${file.name} is not there yet: the app may write it when it first runs.`)
+      return ok({ ok: true, name: file.name, path: file.path, text: text.slice(0, 64 * 1024), clipped: text.length > 64 * 1024 })
+    }
+    /* The run's scratch folder, opened in the person's file manager on their press. */
+    if (path === '/api/folder') {
+      const data = tries.state(key).data
+      if (!data) return bad('Nothing has run yet, so there is no data folder.')
+      const opened = await system.run([process.platform === 'darwin' ? 'open' : 'xdg-open', data], { cwd: '/', env: system.env })
+      return opened.code === 0 ? ok({ ok: true, path: data }) : bad(`The folder could not be opened: ${data}`, 502)
     }
     if (path === '/api/seen') {
       tries.seen(key, body.moved === true)

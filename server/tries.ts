@@ -8,6 +8,7 @@ import { BUSY, IDLE, WARM_MOST, changeSaid, warmAfter, type TryState } from '../
 import { folderKey, quoted, type Child, type System } from './system.ts'
 import { Timings, tryDir } from './timings.ts'
 import type { PlannedStep } from '../engine/progress.ts'
+import { TOOL_FILES, cacheEnvOf, toolEnvOf, type Managers, type ToolEnv } from '../engine/environment.ts'
 
 /**
  * The engine: one try per kehikko, the worktrees kept warm per repository, and the processes of a run.
@@ -318,8 +319,16 @@ export class Tries {
     ]
     this.#set(key, run, { plan: [...run.state.steps.map(({ key: k, label }) => ({ key: k, label })), ...ahead] })
     this.#set(key, run, { phase: 'installing', since: system.now() })
-    if (within) await this.#install(key, run, within.recipe, within.dir, within.sha, withinHome, queue, 'within-')
-    await this.#install(key, run, recipe, dir, sha, join(scratchHome, slug), queue, '')
+    /* The tools each checkout pins, through the person's version manager; the shared build caches (#773, part 3). */
+    const managers = await this.#managers()
+    const toolsAt = (root: string) => toolEnvOf(TOOL_FILES.filter((name) => system.exists(join(root, name))), managers, root, system.env.HOME ?? '', system.env)
+    const ownTools = toolsAt(dir)
+    const withinTools = within ? toolsAt(within.dir) : null
+    for (const said of new Set([ownTools.said, withinTools?.said].filter((one): one is string => typeof one === 'string'))) this.#log(key, run, said)
+    const caches = (owner: TryRecipe) => cacheEnvOf(owner.cache, tryDir(system.env), run.repo ?? 'repo')
+    for (const folder of [...Object.values(caches(recipe)), ...(within ? Object.values(caches(within.recipe)) : [])]) system.folder(folder)
+    if (within) await this.#install(key, run, within.recipe, within.dir, within.sha, withinHome, queue, 'within-', withinTools!, caches(within.recipe))
+    await this.#install(key, run, recipe, dir, sha, join(scratchHome, slug), queue, '', ownTools, caches(recipe))
     if (!this.#live(key, run)) return
 
     /* Start every process in order, each on its leased port, on one scratch. */
@@ -331,9 +340,10 @@ export class Tries {
     for (const planned of planOf(recipe, within?.recipe ?? null)) {
       const root = planned.root === 'within' ? within!.dir : dir
       const owner = planned.root === 'within' ? within!.recipe : recipe
-      const env = { ...scratchEnv(scratch, system.env), ...envOf(planned, owner, { ports, scratch, root }) }
+      const tools = planned.root === 'within' ? withinTools! : ownTools
+      const env = { ...scratchEnv(scratch, system.env), ...tools.env, ...caches(owner), ...envOf(planned, owner, { ports, scratch, root }) }
       const up = await this.#step(key, run, { key: `process:${planned.name}`, label: `Starting ${planned.name}` }, async () => {
-        const port = await this.#start(key, run, planned.name, planned.process.start, planned.process.port, env, root, runDir, queue, change)
+        const port = await this.#start(key, run, planned.name, tools.wrap(planned.process.start), planned.process.port, env, root, runDir, queue, change)
         if (port === null) return null
         const ready = `http://127.0.0.1:${port}${planned.process.ready}`
         this.#log(key, run, `${planned.name}: waiting for ${ready} to answer`)
@@ -349,7 +359,9 @@ export class Tries {
     if (!this.#live(key, run)) return
     /* What this try took is the next one's plan. */
     if (run.repo) this.#timings.planned(run.repo, run.state.steps.map(({ key: k, label }) => ({ key: k, label })))
-    this.#set(key, run, { phase: 'running', since: system.now(), views: viewsAt(recipe, within?.recipe ?? null, ports), why: null })
+    /* The files the recipe names, and the scratch folder, for the person to be shown on their press. */
+    const files = recipe.files.map((one) => ({ name: one.name, path: one.path.replace('{scratch}', scratch).replace('{root}', dir) }))
+    this.#set(key, run, { phase: 'running', since: system.now(), views: viewsAt(recipe, within?.recipe ?? null, ports), why: null, files, data: scratch })
   }
 
   /** Keep this worktree warm, and remove the ones that fell off: their worktree, packages and scratch. */
@@ -403,17 +415,40 @@ export class Tries {
     return { recipe: read.recipe, dir, sha }
   }
 
-  async #install(key: string, run: Run, recipe: TryRecipe, dir: string, sha: string, home: string, queue: QueueLines | null, prefix: string): Promise<void> {
+  /** The version managers the person has, found once per try in their own environment. */
+  async #managers(): Promise<Managers> {
+    const { system } = this.options
+    const where = async (name: string) => {
+      const ran = await system.run(['sh', '-c', `command -v ${name}`], { cwd: '/', env: system.env })
+      const path = ran.code === 0 ? ran.out.trim().split('\n')[0] ?? '' : ''
+      return path.startsWith('/') ? path : null
+    }
+    return { mise: await where('mise'), asdf: await where('asdf') }
+  }
+
+  async #install(
+    key: string,
+    run: Run,
+    recipe: TryRecipe,
+    dir: string,
+    sha: string,
+    home: string,
+    queue: QueueLines | null,
+    prefix: string,
+    tools: ToolEnv,
+    caches: Record<string, string>,
+  ): Promise<void> {
     const { system } = this.options
     const stamp = join(home, 'installed')
     if (system.read(stamp)?.trim() === sha) return
     const warmth = system.exists(join(dir, 'node_modules')) ? 'warm' : 'cold'
     for (const [at, line] of recipe.install.entries()) {
       if (!this.#live(key, run)) return
-      const argv = queue?.install ? ['sh', '-c', queue.install.replace(WORK_COMMAND, `sh -c ${quoted(line)}`)] : ['sh', '-c', line]
+      const wrapped = tools.wrap(line)
+      const argv = queue?.install ? ['sh', '-c', queue.install.replace(WORK_COMMAND, `sh -c ${quoted(wrapped)}`)] : ['sh', '-c', wrapped]
       /* Each line it prints is in the log as it prints it. */
       const ran = await this.#step(key, run, { key: `${prefix}install:${at}:${warmth}`, label: `Installing: ${line}` }, () =>
-        system.run(argv, { cwd: dir, env: system.env, line: (text) => this.#log(key, run, text) }),
+        system.run(argv, { cwd: dir, env: { ...system.env, ...tools.env, ...caches }, line: (text) => this.#log(key, run, text) }),
       )
       if (ran.code !== 0) throw new Error(`${line} failed (exit ${ran.code}) in ${basename(dir)}.`)
     }

@@ -24,6 +24,8 @@ import { Starting } from '@/starting'
 export interface Server {
   follow(place: Place, heard: (state: TryState) => void): () => void
   post(path: string, body: Record<string, unknown>): Promise<string | null>
+  /** A file the recipe names, on the person's press: its text and where it is, or why not. */
+  file(place: Place, name: string): Promise<{ text: string; path: string } | string>
 }
 
 type Place = { project: string; kehikko: string | null }
@@ -37,6 +39,11 @@ export const realServer: Server = {
   async post(path, body) {
     const asked = await ask(path, { body })
     return asked.ok ? null : asked.error
+  },
+  async file(place, name) {
+    const asked = await ask<{ text?: unknown; path?: unknown }>('api/file', { body: { ...place, name } })
+    if (!asked.ok) return asked.error
+    return { text: String(asked.body?.text ?? ''), path: String(asked.body?.path ?? '') }
   },
 }
 
@@ -244,6 +251,8 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
               </section>
             ) : null}
 
+            {state.data && state.phase === 'running' ? <DataFiles state={state} place={place} server={server} onSaid={setSaid} /> : null}
+
             {state.change ? (
               <section className="flex flex-col gap-1" aria-label="Notes">
                 <label htmlFor="try-notes" className="text-xs text-muted-foreground">
@@ -313,5 +322,53 @@ function Choose({ change, on, onChoose }: { change: Change; on: boolean; onChoos
     <Button size="sm" variant={on ? 'secondary' : 'ghost'} aria-pressed={on} title={said} className="w-full min-w-0 justify-start" onClick={onChoose} data-choose>
       <span className="min-w-0 truncate">{said}</span>
     </Button>
+  )
+}
+
+/**
+ * The run's data (Jalez/kehikko#773): its scratch folder opened in the person's file manager, and each file the recipe
+ * names (first-run credentials) shown as text, both only on their press.
+ */
+function DataFiles({ state, place, server, onSaid }: { state: TryState; place: Place | null; server: Server; onSaid(said: string | null): void }) {
+  const [shown, setShown] = useState<{ name: string; text: string; path: string } | null>(null)
+  return (
+    <section className="flex flex-col gap-1" aria-label="Data">
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" variant="outline" onClick={() => void (place ? server.post('api/folder', { ...place }).then(onSaid) : undefined)}>
+          Open data folder
+        </Button>
+        {state.files.map((file) => (
+          <Button
+            key={file.name}
+            size="sm"
+            variant="outline"
+            title={file.path}
+            onClick={() =>
+              void (async () => {
+                if (!place) return
+                const got = await server.file(place, file.name)
+                if (typeof got === 'string') onSaid(got)
+                else setShown({ name: file.name, ...got })
+              })()
+            }
+          >
+            Show {file.name}
+          </Button>
+        ))}
+      </div>
+      {shown ? (
+        <div className="flex flex-col gap-1" data-shown-file>
+          <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+            <span className="min-w-0 flex-1 truncate" title={shown.path}>
+              {shown.name}: {shown.path}
+            </span>
+            <Button size="sm" variant="ghost" onClick={() => setShown(null)}>
+              Hide
+            </Button>
+          </div>
+          <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border p-2 text-xs">{shown.text}</pre>
+        </div>
+      ) : null}
+    </section>
   )
 }

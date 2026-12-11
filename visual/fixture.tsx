@@ -81,7 +81,7 @@ const STATES: Record<string, TryState> = {
     expected: {},
     log: ['→ Starting api', 'api: kehikot step: Opening the database.', 'api: waiting for http://127.0.0.1:5280/ to answer'],
   },
-  running: { ...IDLE, change, phase: 'running', since: now, sha: 'a'.repeat(40), views, log, warm: ['try-gh-91', 'try-gh-90'] },
+  running: { ...IDLE, change, phase: 'running', since: now, sha: 'a'.repeat(40), views, log, warm: ['try-gh-91', 'try-gh-90'], data: '/tmp/kehikot-try/…/scratch', files: [{ name: 'Admin credentials', path: '/tmp/kehikot-try/…/scratch/home/.app/admin.txt' }] },
   moved: { ...IDLE, change, phase: 'running', since: now, sha: 'a'.repeat(40), views, moved: true, log },
   draft: {
     ...IDLE,
@@ -110,6 +110,7 @@ const host = {
 const server: Server = {
   follow: (_place, heard) => (heard(STATES[which] ?? IDLE), () => {}),
   post: async () => null,
+  file: async () => ({ text: 'admin@example.test / first-run-password', path: '/tmp/kehikot-try/…/scratch/home/.app/admin.txt' }),
 }
 
 createRoot(document.getElementById('root')!).render(
