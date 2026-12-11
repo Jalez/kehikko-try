@@ -23,8 +23,9 @@ const RECIPE = JSON.stringify({
   views: [{ name: 'App', process: 'web' }],
 })
 
-function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: string; heads?: Record<string, string>; ignored?: boolean; managers?: Record<string, string>; tools?: string[] } = {}) {
+function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: string; heads?: Record<string, string>; ignored?: boolean; managers?: Record<string, string>; tools?: string[]; installExit?: number } = {}) {
   const managers: Record<string, string> = options.managers ?? {}
+  const installExit = options.installExit ?? 0
   const files = new Map<string, string>()
   const folders = new Map<string, number>()
   const ran: { argv: string[]; cwd: string; env?: Record<string, string> }[] = []
@@ -56,8 +57,8 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
       }
       if (cmd === 'sh') {
         options.line?.('Resolving dependencies')
-        options.line?.('installed 3 packages')
-        return yes('installed')
+        options.line?.(installExit ? 'error: lockfile had changes, but lockfile is frozen' : 'installed 3 packages')
+        return installExit ? { code: installExit, out: '', err: 'frozen' } : yes('installed')
       }
       if (cmd !== 'git') return yes()
       if (args[0] === 'rev-parse' && args[1] === '--show-toplevel') return yes(TOP)
@@ -119,8 +120,15 @@ const QUEUE: QueueLines = { name: 'Queue', lease: "q lease dev --label {label} -
 
 function engine(computer: ReturnType<typeof fake>, queue: QueueLines | null = QUEUE) {
   const told: string[] = []
-  const tries = new Tries({ system: computer.system, queue: async () => queue, changed: (key) => told.push(key), readyWithinMs: 5_000 })
-  return { tries, told }
+  const reports: { project: string; kehikko: string; text: string }[] = []
+  const tries = new Tries({
+    system: computer.system,
+    queue: async () => queue,
+    changed: (key) => told.push(key),
+    readyWithinMs: 5_000,
+    report: async (project, kehikko, text) => (reports.push({ project, kehikko, text }), { sent: true, why: '' }),
+  })
+  return { tries, told, reports }
 }
 
 const KEY = Tries.key(TOP, 'main')
@@ -360,6 +368,58 @@ describe('the environment (Jalez/kehikko#773, part 3)', () => {
     expect(web).toContain(`TURBO_CACHE_DIR=${quoted(install.env!.TURBO_CACHE_DIR!)}`)
     expect(state.files).toEqual([{ name: 'Admin credentials', path: `${state.data}/home/.app/admin.txt` }])
     expect(state.data).toMatch(/\/scratch$/)
+  })
+})
+
+describe('a failure told to the kehikko’s agent (Jalez/kehikko#777)', () => {
+  test('an install that fails: its step, exit code and lines are kept, and the agent at that kehikko is told once', async () => {
+    const computer = fake({ installExit: 1 })
+    const { tries, reports } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    await Bun.sleep(0)
+    const state = tries.state(KEY)
+    expect(state.phase).toBe('failed')
+    expect(state.failure).toMatchObject({ key: 'install:0:cold', label: 'Installing: bun install --frozen-lockfile', exit: 1 })
+    expect(state.failure!.lines).toContain('error: lockfile had changes, but lockfile is frozen')
+    expect(state.recipe?.from).toBe('branch')
+    expect(reports.length).toBe(1)
+    expect(reports[0]).toMatchObject({ project: TOP, kehikko: 'main' })
+    expect(reports[0]!.text).toContain('(exit 1)')
+    expect(state.reported).toEqual({ by: 'auto', outcome: 'sent', why: '' })
+  })
+
+  test('never twice for one failure; the person’s Fix with agent sends it again', async () => {
+    const computer = fake({ installExit: 1 })
+    const { tries, reports } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    await Bun.sleep(0)
+    tries.seen(KEY, true)
+    await Bun.sleep(0)
+    expect(reports.length).toBe(1)
+    expect(await tries.reportNow(KEY)).toBeNull()
+    expect(reports.length).toBe(2)
+    expect(tries.state(KEY).reported?.by).toBe('person')
+  })
+
+  test('a process that exits on its own is reported once, with its own lines', async () => {
+    const computer = fake()
+    const { tries, reports } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    computer.started[0]!.child.end(1)
+    await Bun.sleep(0)
+    await Bun.sleep(0)
+    expect(tries.state(KEY).failure).toMatchObject({ key: 'process:api', exit: 1 })
+    expect(reports.length).toBe(1)
+  })
+
+  test('no kehikko: nobody to tell, said; nothing is started on a report', async () => {
+    const computer = fake({ installExit: 2 })
+    const { tries, reports } = engine(computer)
+    await tries.try(TOP, null, change)
+    await Bun.sleep(0)
+    expect(reports.length).toBe(0)
+    expect(tries.state(Tries.key(TOP, null)).reported?.outcome).toBe('declined')
+    expect(computer.started).toEqual([])
   })
 })
 

@@ -28,7 +28,8 @@ export const DECLARED: Manifest = manifestSchema.parse({
     'This canvas has Try it on it: the person presses Try to see the app as the picked pull or merge request has it. '
     + 'Read what is being tried with `read_try` (its state, its views and their addresses, and a draft recipe when the branch has none). '
     + 'You never start, stop or refresh a try: those are the person\'s presses. When `read_try` offers a draft recipe, you may commit it as '
-    + '`.kehikot/try/recipe.json` in a pull request of its own.',
+    + '`.kehikot/try/recipe.json` in a pull request of its own. When Try it tells you a try failed, read `read_try`, fix the recipe or '
+    + 'the environment where you can, and tell the person when Try can be pressed again; never press Try for them.',
   entry: '/app',
   modes: [{ id: 'try', label: 'Try it', scope: 'project', scopeSays: 'the pull or merge request picked on this kehikko' }],
   mcp: {
@@ -51,8 +52,10 @@ export const DECLARED: Manifest = manifestSchema.parse({
      * - address:open — `address.open` for a view of the running app, on the person's press: whichever module
      *   shows pages opens it. Try it never names one.
      * - services:read — `services.find` → `work.queue` from the server: the queue's lease and install lines.
+     * - agents:message — `messages.tell` to the kehikko's place from the server, once per failed try, and on the person's
+     *   "Fix with agent": the failure told to the kehikko's agent (Jalez/kehikko#777). It only tells.
      */
-    uses: ['trackers:read', 'address:open', 'services:read'],
+    uses: ['trackers:read', 'address:open', 'services:read', 'agents:message'],
     storage: true,
     prompt: false,
   },

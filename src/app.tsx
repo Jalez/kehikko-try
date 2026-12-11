@@ -171,6 +171,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
         if (!target) return noTarget
         void act('api/try', { change: target })
       } else if (asked.act === 'stop') void act('api/stop')
+      else if (asked.act === 'fix') void act('api/report')
       else if (asked.act === 'refresh') {
         if (!tried) return 'Nothing has been tried yet.'
         void act('api/try', { change: latest ?? tried })
@@ -213,6 +214,8 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
             <Starting state={state} now={now} />
 
             <Offer choice={choice} chosen={chosen} branch={branch} onChoose={setChosen} />
+
+            {state.phase === 'failed' ? <Failed state={state} onFix={() => void act('api/report')} /> : null}
 
             {state.phase === 'running' && state.views.length > 0 ? (
               <section className="flex flex-col gap-1" aria-label="Views">
@@ -369,6 +372,44 @@ function DataFiles({ state, place, server, onSaid }: { state: TryState; place: P
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded border p-2 text-xs">{shown.text}</pre>
         </div>
       ) : null}
+    </section>
+  )
+}
+
+/**
+ * A failed try (Jalez/kehikko#777): the step, its exit code and last lines, and what became of telling the kehikko's
+ * agent, which Try it does by itself once per failure. "Fix with agent" tells it again, on the person's press.
+ */
+function Failed({ state, onFix }: { state: TryState; onFix(): void }) {
+  const failure = state.failure
+  const reported = state.reported
+  const said =
+    reported === null
+      ? null
+      : reported.outcome === 'sent'
+        ? reported.by === 'auto'
+          ? 'Told the kehikko’s agent; it will tell you when Try can be pressed again.'
+          : 'Sent to the kehikko’s agent.'
+        : `Not sent to the agent: ${reported.why}`
+  return (
+    <section className="flex flex-col gap-1" aria-label="What failed" data-failed>
+      {failure ? (
+        <p className="text-xs break-words">
+          {failure.label}
+          {failure.exit !== null ? ` (exit ${failure.exit})` : ''}
+        </p>
+      ) : null}
+      {failure && failure.lines.length > 0 ? <pre className="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded border p-2 text-xs">{failure.lines.join('\n')}</pre> : null}
+      {said ? (
+        <p className="text-xs text-muted-foreground break-words" data-reported={reported?.outcome}>
+          {said}
+        </p>
+      ) : null}
+      <div>
+        <Button size="sm" variant="outline" onClick={onFix}>
+          Fix with agent
+        </Button>
+      </div>
     </section>
   )
 }

@@ -10,7 +10,7 @@ const quiet = { run: async () => ({ code: 0, out: '', err: '' }), now: () => 0, 
 describe('the manifest', () => {
   test('asks only for what it calls; follows the selection and the tracker', () => {
     expect(DECLARED.id).toBe(ID)
-    expect(DECLARED.declares?.uses).toEqual(['trackers:read', 'address:open', 'services:read'])
+    expect(DECLARED.declares?.uses).toEqual(['trackers:read', 'address:open', 'services:read', 'agents:message'])
     expect(DECLARED.reacts).toEqual(['selection', 'tracker'])
   })
 })
@@ -30,7 +30,7 @@ describe('the doors', () => {
   })
 
   test('every write needs the page’s ticket', async () => {
-    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/seen', '/api/notes']) {
+    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report']) {
       const reply = await answer('POST', path, new URLSearchParams(), { project: '/p/app' }, null)
       expect(reply!.status).toBe(403)
     }

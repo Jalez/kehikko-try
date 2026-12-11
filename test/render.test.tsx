@@ -167,6 +167,28 @@ describe('the page', () => {
     expect(posted.some((one) => one.path === 'api/folder')).toBe(true)
   })
 
+  test('failed: the step, exit code and lines, whether the agent was told, and Fix with agent on the person’s press', async () => {
+    const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
+    const { server, posted, say } = makeServer()
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    say({
+      ...IDLE,
+      phase: 'failed',
+      change: row('gh#7', 7) as never,
+      why: 'bun install --frozen-lockfile failed (exit 1) in try-gh-7.',
+      failure: { key: 'install:0:cold', label: 'Installing: bun install --frozen-lockfile', exit: 1, lines: ['error: lockfile had changes'] },
+      reported: { by: 'auto', outcome: 'sent', why: '' },
+    })
+    await settle()
+    expect(page.container.querySelector('[data-failed]')!.textContent).toContain('Installing: bun install --frozen-lockfile (exit 1)')
+    expect(page.container.querySelector('[data-reported="sent"]')!.textContent).toContain('Told the kehikko’s agent')
+    expect(posted.some((one) => one.path === 'api/report')).toBe(false)
+    fireEvent.click(page.getByText('Fix with agent'))
+    await settle()
+    expect(posted.some((one) => one.path === 'api/report')).toBe(true)
+  })
+
   test('a draft is shown as text, a guess with its notes, kept for the person or written; notes go only on Send', async () => {
     const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
     const { server, posted, say } = makeServer()
