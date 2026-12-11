@@ -11,6 +11,7 @@ import { HeaderMenus } from '@/components/header-menus'
 import { Button } from '@/components/ui/button'
 import { headerItems, pressed } from '@/header'
 import { useKehikot, type Host } from '@/wire/use-kehikot'
+import { Starting } from '@/starting'
 
 /**
  * The page. It follows the change picked on the kehikko (`context.selection`, read through `tracker.get`), declares
@@ -202,6 +203,8 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
               ) : null}
             </section>
 
+            <Starting state={state} now={now} />
+
             <Offer choice={choice} chosen={chosen} branch={branch} onChoose={setChosen} />
 
             {state.phase === 'running' && state.views.length > 0 ? (
@@ -255,7 +258,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
               </section>
             ) : null}
 
-            {state.log.length > 0 ? (
+            {state.log.length > 0 && !BUSY.includes(state.phase) ? (
               <details className="text-xs">
                 <summary className="cursor-pointer text-muted-foreground">What it printed</summary>
                 <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words">{state.log.join('\n')}</pre>

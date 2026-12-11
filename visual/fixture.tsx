@@ -13,7 +13,8 @@ import type { Host } from '../src/wire/use-kehikot.ts'
  *   ?case=several     two picked, one with a long title: says so and offers both, the long one cut with an ellipsis.
  *   ?case=branch      nothing picked, and the space works on a branch: Try tries it.
  *   ?case=none        nothing picked: offers the open changes the space holds.
- *   ?case=installing  installing, with its seconds.
+ *   ?case=installing  installing, with the bottle, a bar and a guess from this repository's history, and the log.
+ *   ?case=first       the first try of a repository: no history, so the step count.
  *   ?case=running     running on three views, with notes and what it printed.
  *   ?case=moved       running, and the head moved: New commits.
  *   ?case=draft       no recipe: the draft to accept.
@@ -42,7 +43,43 @@ const STATES: Record<string, TryState> = {
   several: IDLE,
   branch: IDLE,
   none: IDLE,
-  installing: { ...IDLE, change, phase: 'installing', since: now - 40_000, sha: 'a'.repeat(40), warm: ['try-gh-91'] },
+  installing: {
+    ...IDLE,
+    change,
+    phase: 'installing',
+    since: now - 40_000,
+    sha: 'a'.repeat(40),
+    warm: ['try-gh-91'],
+    steps: [
+      { key: 'fetch', label: 'Fetching #91', startedAt: now - 48_000, endedAt: now - 46_000 },
+      { key: 'checkout:new', label: 'Making the worktree try-gh-91', startedAt: now - 46_000, endedAt: now - 41_000 },
+      { key: 'install:0:cold', label: 'Installing: bun install --frozen-lockfile', startedAt: now - 41_000, endedAt: null },
+    ],
+    plan: [
+      { key: 'fetch', label: 'Fetching #91' },
+      { key: 'checkout:new', label: 'Making the worktree try-gh-91' },
+      { key: 'install:0:cold', label: 'Installing: bun install --frozen-lockfile' },
+      { key: 'process:api', label: 'Starting api' },
+      { key: 'process:web', label: 'Starting web' },
+    ],
+    expected: { fetch: 2_000, 'checkout:new': 5_000, 'install:0:cold': 95_000, 'process:api': 20_000, 'process:web': 12_000 },
+    log: ['→ Fetching #91', '→ Making the worktree try-gh-91', '→ Installing: bun install --frozen-lockfile', 'bun install v1.4.4 (38afee6c8)', 'Resolving dependencies', 'Resolved, downloaded and extracted [1204]'],
+  },
+  first: {
+    ...IDLE,
+    change,
+    phase: 'starting',
+    since: now - 3_000,
+    steps: [
+      { key: 'fetch', label: 'Fetching #91', startedAt: now - 60_000, endedAt: now - 58_000 },
+      { key: 'checkout:new', label: 'Making the worktree try-gh-91', startedAt: now - 58_000, endedAt: now - 52_000 },
+      { key: 'install:0:cold', label: 'Installing: bun install --frozen-lockfile', startedAt: now - 52_000, endedAt: now - 3_000 },
+      { key: 'process:api', label: 'Starting api', startedAt: now - 3_000, endedAt: null },
+    ],
+    plan: [],
+    expected: {},
+    log: ['→ Starting api', 'api: kehikot step: Opening the database.', 'api: waiting for http://127.0.0.1:5280/ to answer'],
+  },
   running: { ...IDLE, change, phase: 'running', since: now, sha: 'a'.repeat(40), views, log, warm: ['try-gh-91', 'try-gh-90'] },
   moved: { ...IDLE, change, phase: 'running', since: now, sha: 'a'.repeat(40), views, moved: true, log },
   draft: {
