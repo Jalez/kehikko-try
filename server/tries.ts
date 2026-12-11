@@ -35,9 +35,9 @@ export interface QueueLines {
 }
 
 /** What a try will take of the work queue, in words, said before it starts (Jalez/kehikko#779). */
-export function takesSaid(count: number, queue: QueueLines | null): string {
+export function takesSaid(count: number, queue: QueueLines | null, person = true): string {
   const ports = `${count} port${count === 1 ? '' : 's'}`
-  if (queue?.lease?.includes(WORK_PORTS)) return `${ports} in one ${queue.name} lease${queue.personFlag ? ', as yours (not counted against agents)' : ''}`
+  if (queue?.lease?.includes(WORK_PORTS)) return `${ports} in one ${queue.name} lease${queue.personFlag && person ? ', as yours (not counted against agents)' : ''}`
   if (queue?.lease) return `${ports}, one ${queue.name} lease each (this ${queue.name} leases one port per lease)`
   return `${ports}, free ones (no work queue leases ports here)`
 }
@@ -82,6 +82,8 @@ interface Run {
   kehikko: string | null
   /** The failures already told to the agent by themselves (`failureKey`): each once. */
   told: Set<string>
+  /** The host's pass for the person's press that started it, spent by the work queue when it takes the lease. */
+  personPass: string | null
   /** The repository's timing key, once its folder is known. */
   repo: string | null
   /** A log line waits to be told with the next ones (`#log`). */
@@ -173,11 +175,16 @@ export class Tries {
   }
 
   /** The person's Try (or Refresh): stop what runs here, fetch the change's head, and start it. */
-  async try(project: string, kehikko: string | null, change: Change): Promise<void> {
+  /**
+   * The person's Try (or Refresh). `personPass`: the host's pass for their own press (protocol 2.170.0), handed to the
+   * work queue with the one lease, which asks the host before counting it as theirs. Without one, the lease is an
+   * agent's, held to the agents' limit.
+   */
+  async try(project: string, kehikko: string | null, change: Change, personPass: string | null = null): Promise<void> {
     const key = Tries.key(project, kehikko)
     this.stop(key)
     const { system } = this.options
-    const run: Run = { id: this.#next++, state: { ...IDLE, change, phase: 'fetching', since: system.now() }, children: [], ending: false, repo: null, telling: null, unwatch: null, project, kehikko, told: new Set() }
+    const run: Run = { id: this.#next++, state: { ...IDLE, change, phase: 'fetching', since: system.now() }, children: [], ending: false, repo: null, telling: null, unwatch: null, project, kehikko, told: new Set(), personPass }
     this.#runs.set(key, run)
     this.options.changed?.(key)
     try {
@@ -403,7 +410,7 @@ export class Tries {
     ]
     this.#set(key, run, { plan: [...run.state.steps.map(({ key: k, label }) => ({ key: k, label })), ...ahead] })
     /* What it will take of the work queue, said before anything starts (Jalez/kehikko#779). */
-    const takes = takesSaid(planOf(recipe, within?.recipe ?? null).length, queue)
+    const takes = takesSaid(planOf(recipe, within?.recipe ?? null).length, queue, run.personPass !== null)
     this.#log(key, run, `Takes ${takes}.`)
     this.#set(key, run, { takes })
     this.#set(key, run, { phase: 'installing', since: system.now() })
@@ -498,7 +505,7 @@ export class Tries {
     ].join('\n')
     system.write(at('try.sh'), supervisor)
     const label = `Try ${changeSaid(facts.change).slice(0, 60)}`
-    const line = leaseLineFor(facts.lease, { command: `sh ${quoted(at('try.sh'))}`, label, ports: parts.length, person: true, ...(facts.queue.personFlag ? { personFlag: facts.queue.personFlag } : {}), quote: quoted })
+    const line = leaseLineFor(facts.lease, { command: `sh ${quoted(at('try.sh'))}`, label, ports: parts.length, personPass: run.personPass, ...(facts.queue.personFlag ? { personFlag: facts.queue.personFlag } : {}), quote: quoted })
     const child = system.start(line, { cwd: runDir, env: system.env, line: (text) => this.#log(key, run, text) })
     run.children.push(child)
     void child.exited.then((code) => {

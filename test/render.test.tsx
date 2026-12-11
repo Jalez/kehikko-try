@@ -48,14 +48,14 @@ describe('the page', () => {
   test('one change picked: Try is pressable, and a press posts it', async () => {
     const { host, headers } = makeHost(['gh#7'], [row('gh#7', 7)])
     const { server, posted } = makeServer()
-    const press = { current: (_item: string, _value: unknown): string | void => undefined }
+    const press = { current: (_item: string, _value: unknown, _pass?: string): string | void => undefined }
     render(<Screen host={host} server={server} pressRef={press} />)
     await settle()
     const last = headers.at(-1) as { id: string; disabled?: string | null }[]
     expect(last.find((one) => one.id === 'try')!.disabled).toBeNull()
-    act(() => void press.current('try', undefined))
+    act(() => void press.current('try', undefined, 'P'.repeat(32)))
     await settle()
-    expect(posted[0]).toMatchObject({ path: 'api/try', body: { project: '/p/app', kehikko: 'main', change: { number: 7 } } })
+    expect(posted[0]).toMatchObject({ path: 'api/try', body: { project: '/p/app', kehikko: 'main', change: { number: 7 }, personPass: 'P'.repeat(32) } })
   })
 
   test('several picked: says so and offers them; nothing is guessed', async () => {

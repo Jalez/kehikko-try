@@ -440,14 +440,15 @@ describe('a failure told to the kehikko’s agent (Jalez/kehikko#777)', () => {
 describe('one lease for the whole try (Jalez/kehikko#779)', () => {
   const ONE: QueueLines = { name: 'Queue', lease: 'q lease dev --label {label} --ports {ports} {person} -- sh -c {command}', personFlag: '--person', install: 'q run --kind task -- {command}' }
 
-  test('every process in ONE lease with as many ports as they need, the person’s; started in order, each after the one before answers', async () => {
+  test('every process in ONE lease with as many ports as they need, the person’s with the host’s pass; started in order, each after the one before answers', async () => {
     const computer = fake()
     const { tries } = engine(computer, ONE)
-    await tries.try(TOP, 'main', change)
+    const pass = 'P'.repeat(32)
+    await tries.try(TOP, 'main', change, pass)
     const state = tries.state(KEY)
     expect(state.phase).toBe('running')
     expect(computer.started.length).toBe(1)
-    expect(computer.started[0]!.line).toMatch(/^q lease dev --label 'Try #7 Seven' --ports 2 --person -- sh -c 'sh .*try\.sh'$/)
+    expect(computer.started[0]!.line).toMatch(new RegExp(`^q lease dev --label 'Try #7 Seven' --ports 2 --person ${pass} -- sh -c 'sh .*try\\.sh'$`))
     expect(computer.signals.map((one) => one.text.split(' ')[0])).toEqual(['api', 'web', 'end'])
     expect(state.views).toEqual([{ name: 'App', url: 'http://127.0.0.1:5281/' }])
     const web = [...computer.files.entries()].find(([path]) => path.endsWith('/run/web.sh'))![1]
@@ -455,6 +456,14 @@ describe('one lease for the whole try (Jalez/kehikko#779)', () => {
     expect(web).toContain('PORT=5281 sh -c')
     expect(state.takes).toBe('2 ports in one Queue lease, as yours (not counted against agents)')
     expect(state.log).toContain('Takes 2 ports in one Queue lease, as yours (not counted against agents).')
+  })
+
+  test('without the host’s pass the lease is not claimed as the person’s, and Try it says so', async () => {
+    const computer = fake()
+    const { tries } = engine(computer, ONE)
+    await tries.try(TOP, 'main', change)
+    expect(computer.started[0]!.line).not.toContain('--person')
+    expect(tries.state(KEY).takes).toBe('2 ports in one Queue lease')
   })
 
   test('a lease the queue refuses fails the try with the queue’s own words, told once', async () => {
