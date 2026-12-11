@@ -44,9 +44,13 @@ export interface TryState {
   expected: Record<string, number>
   /** While it waits for a recipe: one appeared, in the branch, the checkout or Try it's own keeping. */
   found: boolean
+  /** The files the recipe names (first-run credentials), each where it is now; shown only on the person's press. */
+  files: { name: string; path: string }[]
+  /** The run's scratch folder, opened on the person's press ("Open data folder"); null before it runs. */
+  data: string | null
 }
 
-export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false }
+export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null }
 
 /** The warm list after `key` was tried: it first, at most `most`; and what fell off, to remove. */
 export function warmAfter(list: readonly string[], key: string, most: number = WARM_MOST): { list: string[]; dropped: string[] } {

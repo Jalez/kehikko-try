@@ -22,7 +22,8 @@ const RECIPE = JSON.stringify({
   views: [{ name: 'App', process: 'web' }],
 })
 
-function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: string; heads?: Record<string, string>; ignored?: boolean } = {}) {
+function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: string; heads?: Record<string, string>; ignored?: boolean; managers?: Record<string, string>; tools?: string[] } = {}) {
+  const managers: Record<string, string> = options.managers ?? {}
   const files = new Map<string, string>()
   const folders = new Map<string, number>()
   const ran: { argv: string[]; cwd: string; env?: Record<string, string> }[] = []
@@ -39,6 +40,7 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
     files.set(`${dir}/HEAD`, sha)
     if (options.recipe !== null) files.set(`${dir}/.kehikot/try/recipe.json`, options.recipe ?? RECIPE)
     if (options.packageJson) files.set(`${dir}/package.json`, options.packageJson)
+    for (const name of options.tools ?? []) files.set(`${dir}/${name}`, '[tools]')
   }
   const system: System = {
     async run(argv, options): Promise<Ran> {
@@ -47,6 +49,10 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
       const [cmd, ...args] = argv
       const yes = (out = ''): Ran => ({ code: 0, out, err: '' })
       if (cmd === 'touch') return (folders.set(args[0]!, clock++), yes())
+      if (cmd === 'sh' && /^command -v /.test(args[1] ?? '')) {
+        const name = args[1]!.slice('command -v '.length)
+        return managers?.[name] ? yes(`${managers[name]}\n`) : { code: 1, out: '', err: '' }
+      }
       if (cmd === 'sh') {
         options.line?.('Resolving dependencies')
         options.line?.('installed 3 packages')
@@ -133,7 +139,7 @@ describe('a try', () => {
     /* Nothing commits or pushes. */
     expect(git.some((line) => /^(commit|push)\b/.test(line))).toBe(false)
     /* The install goes through the queue's install line, in the person's own environment. */
-    const install = computer.ran.find((one) => one.argv[0] === 'sh')!
+    const install = computer.ran.find((one) => one.argv[0] === 'sh' && String(one.argv[2]).includes('bun install'))!
     expect(install.argv[2]).toBe("q run --kind task -- sh -c 'bun install --frozen-lockfile'")
     expect(install.env?.HOME).toBe('/Users/real')
     /* Each process in the lease line, the line in this module's own environment (where it finds the queue). */
@@ -162,7 +168,7 @@ describe('a try', () => {
     const computer = fake()
     const { tries } = engine(computer)
     await tries.try(TOP, 'main', change)
-    const installs = () => computer.ran.filter((one) => one.argv[0] === 'sh').length
+    const installs = () => computer.ran.filter((one) => one.argv[0] === 'sh' && String(one.argv[2]).includes('bun install')).length
     expect(installs()).toBe(1)
     await tries.try(TOP, 'main', change)
     expect(installs()).toBe(1)
@@ -212,7 +218,7 @@ describe('a try', () => {
     expect(computer.started[0]!.line).toMatch(/^PORT=6000 sh /)
     expect(tries.state(KEY).log.join('\n')).toContain('No work queue here leases ports')
     /* And the install runs directly. */
-    expect(computer.ran.find((one) => one.argv[0] === 'sh')!.argv[2]).toBe('bun install --frozen-lockfile')
+    expect(computer.ran.find((one) => one.argv[0] === 'sh' && String(one.argv[2]).includes('bun install'))!.argv[2]).toBe('bun install --frozen-lockfile')
   })
 
   test('a change from another repository is refused before anything is fetched', async () => {
@@ -325,6 +331,37 @@ describe('recipes, more (Jalez/kehikko#773)', () => {
   })
 })
 
+describe('the environment (Jalez/kehikko#773, part 3)', () => {
+  const CACHED = JSON.stringify({ ...JSON.parse(RECIPE), cache: ['TURBO_CACHE_DIR'], files: [{ name: 'Admin credentials', path: '{scratch}/home/.app/admin.txt' }] })
+
+  test('a pinned repository runs its installs and processes through mise, with its data the person’s and the checkout trusted', async () => {
+    const computer = fake({ managers: { mise: '/opt/mise/bin/mise' }, tools: ['mise.toml'] })
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    expect(tries.state(KEY).phase).toBe('running')
+    const install = computer.ran.find((one) => one.argv[0] === 'sh' && String(one.argv[2]).includes('bun install'))!
+    expect(install.argv[2]).toContain("/opt/mise/bin/mise exec -- sh -c '\\''bun install --frozen-lockfile'\\''")
+    expect(install.env?.MISE_TRUSTED_CONFIG_PATHS).toBe(`${TOP}-worktrees.noindex/try-gh-7`)
+    const web = [...computer.files.entries()].find(([path]) => path.endsWith('/run/web.sh'))![1]
+    expect(web).toContain('/opt/mise/bin/mise exec -- sh -c')
+    expect(web).toContain('MISE_DATA_DIR=/Users/real/.local/share/mise')
+    expect(tries.state(KEY).log.some((one) => one.startsWith('Lines run through mise'))).toBe(true)
+  })
+
+  test('a build cache is a shared folder per repository, in the installs and the processes; named files and the data folder are said', async () => {
+    const computer = fake({ recipe: CACHED })
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    const state = tries.state(KEY)
+    const install = computer.ran.find((one) => one.argv[0] === 'sh' && String(one.argv[2]).includes('bun install'))!
+    expect(install.env?.TURBO_CACHE_DIR).toMatch(/\/try\/cache\/[0-9a-f]{12}\/turbo_cache_dir$/)
+    const web = [...computer.files.entries()].find(([path]) => path.endsWith('/run/web.sh'))![1]
+    expect(web).toContain(`TURBO_CACHE_DIR='${install.env?.TURBO_CACHE_DIR}'`)
+    expect(state.files).toEqual([{ name: 'Admin credentials', path: `${state.data}/home/.app/admin.txt` }])
+    expect(state.data).toMatch(/\/scratch$/)
+  })
+})
+
 describe('no recipe', () => {
   test('a draft is offered, nothing runs; accepting writes it to the person’s checkout and tries', async () => {
     const computer = fake({ recipe: null, packageJson: JSON.stringify({ scripts: { dev: 'vite' } }) })
@@ -334,7 +371,7 @@ describe('no recipe', () => {
     expect(state.phase).toBe('needs-recipe')
     expect(state.draft?.recipe.processes[0]!.start).toContain('--port "$PORT"')
     expect(computer.started).toEqual([])
-    expect(computer.ran.some((one) => one.argv[0] === 'sh')).toBe(false)
+    expect(computer.ran.some((one) => one.argv[0] === 'sh' && String(one.argv[2]).includes('bun install'))).toBe(false)
     expect(await tries.accept(TOP, 'main')).toBeNull()
     expect(computer.files.get(`${TOP}/.kehikot/try/recipe.json`)).toContain('"version": 1')
     expect(tries.state(KEY).phase).toBe('running')

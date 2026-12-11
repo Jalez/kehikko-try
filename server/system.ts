@@ -185,7 +185,4 @@ export function folderKey(path: string): string {
   return createHash('sha256').update(path).digest('hex').slice(0, 12)
 }
 
-/** A word quoted for `sh`, whatever it holds. */
-export function quoted(word: string): string {
-  return /^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`
-}
+export { quoted } from './quote.ts'

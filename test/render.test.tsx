@@ -37,6 +37,7 @@ function makeServer() {
   const server: Server = {
     follow: (_place, listener) => ((heard = listener), () => {}),
     post: async (path, body) => (posted.push({ path, body }), null),
+    file: async (_place, name) => (posted.push({ path: 'api/file', body: { name } }), { text: 'admin / s3cret', path: '/s/home/.app/admin.txt' }),
   }
   return { server, posted, say: (state: TryState) => act(() => heard(state)) }
 }
@@ -148,6 +149,22 @@ describe('the page', () => {
     expect(page.container.querySelector('[data-progress-said]')!.getAttribute('data-progress-said')).toBe('Step 2 of 3: Installing: bun install · about 2 min left')
     expect(page.container.querySelector('[data-progress-left]')!.textContent).toBe('about 2 min left')
     expect(page.container.querySelector('[data-starting-log] summary')!.textContent).toContain('bun install v1.4.4')
+  })
+
+  test('running: Open data folder and Show <file> act only on the person’s press, and the file is shown as text', async () => {
+    const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
+    const { server, posted, say } = makeServer()
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    say({ ...IDLE, phase: 'running', since: 5, change: row('gh#7', 7) as never, sha: 'a'.repeat(40), views: [], data: '/s/scratch', files: [{ name: 'Admin credentials', path: '/s/home/.app/admin.txt' }] })
+    await settle()
+    expect(posted.some((one) => one.path === 'api/file' || one.path === 'api/folder')).toBe(false)
+    fireEvent.click(page.getByText('Show Admin credentials'))
+    await settle()
+    expect(page.container.querySelector('[data-shown-file] pre')!.textContent).toBe('admin / s3cret')
+    fireEvent.click(page.getByText('Open data folder'))
+    await settle()
+    expect(posted.some((one) => one.path === 'api/folder')).toBe(true)
   })
 
   test('a draft is shown as text, a guess with its notes, kept for the person or written; notes go only on Send', async () => {
