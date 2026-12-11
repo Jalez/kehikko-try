@@ -145,7 +145,8 @@ describe('the page', () => {
     await settle()
     expect(page.container.querySelector('[data-starting] .try-bottle')).not.toBeNull()
     expect(page.getByRole('progressbar').getAttribute('aria-valuenow')).not.toBe('0')
-    expect(page.container.querySelector('[data-progress-said]')!.textContent).toBe('Step 2 of 3: Installing: bun install · about 2 min left')
+    expect(page.container.querySelector('[data-progress-said]')!.getAttribute('data-progress-said')).toBe('Step 2 of 3: Installing: bun install · about 2 min left')
+    expect(page.container.querySelector('[data-progress-left]')!.textContent).toBe('about 2 min left')
     expect(page.container.querySelector('[data-starting-log] summary')!.textContent).toContain('bun install v1.4.4')
   })
 

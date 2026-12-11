@@ -1,6 +1,6 @@
 import { FlaskConical } from 'lucide-react'
 
-import { progressOf, progressSaid } from '../engine/progress.ts'
+import { leftSaid, progressOf, progressSaid } from '../engine/progress.ts'
 import { BUSY, type TryState } from '../engine/state.ts'
 
 /**
@@ -12,6 +12,8 @@ export function Starting({ state, now }: { state: TryState; now: number }) {
   if (!BUSY.includes(state.phase)) return null
   const progress = progressOf(state.steps, state.plan, state.expected, now)
   const said = progressSaid(progress)
+  const left = leftSaid(progress.leftMs)
+  const step = progress.current ? `Step ${progress.current.at} of ${progress.total}: ${progress.current.label}` : `${progress.done} of ${progress.total} steps done`
   const last = state.log.at(-1) ?? ''
   return (
     <section className="flex flex-col items-center gap-3 py-4" aria-label="Starting" data-starting>
@@ -32,8 +34,16 @@ export function Starting({ state, now }: { state: TryState; now: number }) {
       >
         <div className="h-full rounded-full bg-primary transition-[width] duration-500 motion-reduce:transition-none" style={{ width: `${Math.max(3, Math.round(progress.fraction * 100))}%` }} />
       </div>
-      <p className="w-full max-w-sm truncate text-center text-xs text-muted-foreground" title={said} data-progress-said>
-        {said}
+      {/* The guess on a line of its own, so a narrow container never cuts it; the step below, cut with its tooltip. */}
+      <p className="w-full max-w-sm text-center text-xs text-muted-foreground" data-progress-said={said}>
+        {left ? (
+          <span className="block font-medium text-foreground" data-progress-left>
+            {left}
+          </span>
+        ) : null}
+        <span className="block truncate" title={step}>
+          {step}
+        </span>
       </p>
       <details className="w-full max-w-full text-xs" data-starting-log>
         <summary className="flex min-w-0 cursor-pointer gap-1 text-muted-foreground">
