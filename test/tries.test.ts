@@ -3,6 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import type { Change } from '../engine/refs.ts'
 import type { Child, Ran, System } from '../server/system.ts'
 import { Tries, type QueueLines } from '../server/tries.ts'
+import { quoted } from '../server/quote.ts'
 
 /**
  * The engine against a computer in memory: a git that answers what the engine asks, files in a map, and processes
@@ -356,7 +357,7 @@ describe('the environment (Jalez/kehikko#773, part 3)', () => {
     const install = computer.ran.find((one) => one.argv[0] === 'sh' && String(one.argv[2]).includes('bun install'))!
     expect(install.env?.TURBO_CACHE_DIR).toMatch(/\/try\/cache\/[0-9a-f]{12}\/turbo_cache_dir$/)
     const web = [...computer.files.entries()].find(([path]) => path.endsWith('/run/web.sh'))![1]
-    expect(web).toContain(`TURBO_CACHE_DIR='${install.env?.TURBO_CACHE_DIR}'`)
+    expect(web).toContain(`TURBO_CACHE_DIR=${quoted(install.env!.TURBO_CACHE_DIR!)}`)
     expect(state.files).toEqual([{ name: 'Admin credentials', path: `${state.data}/home/.app/admin.txt` }])
     expect(state.data).toMatch(/\/scratch$/)
   })
