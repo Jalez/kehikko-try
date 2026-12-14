@@ -7,7 +7,7 @@ import { Cover, coverFor, useServerStanding } from 'kehikot-module-protocol/clie
 import { branchTarget, changeOf, keyOf, moved, pickOf, type Change, type Choice } from '../engine/refs.ts'
 import { recipeText } from '../engine/recipe.ts'
 import { BUSY, IDLE, changeSaid, lineSaid, stateSaid, type TryState } from '../engine/state.ts'
-import { HeaderMenus } from '@/components/header-menus'
+import { HeaderFallback, headerFallbackShows } from 'kehikot-module-protocol/client/header-fallback'
 import { Button } from '@/components/ui/button'
 import { headerItems, pressed } from '@/header'
 import { useKehikot, type Host } from '@/wire/use-kehikot'
@@ -190,10 +190,10 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
 
   return (
     <div className="flex h-full min-w-0 flex-col text-sm" data-try-page>
-      {host.where === 'unhosted' ? (
+      {headerFallbackShows(host, { whileListening: false }) ? (
         <header className="flex min-h-9 shrink-0 items-center gap-2 border-b px-2">
           <span className="text-xs font-medium">Try it</span>
-          <HeaderMenus items={items} onPress={({ item, value }) => void press(item, value)} />
+          <HeaderFallback host={host} items={items} onPress={({ item, value }) => void press(item, value)} align="left" className="relative shrink-0" />
         </header>
       ) : null}
       <main className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">

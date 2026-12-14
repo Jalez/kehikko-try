@@ -96,6 +96,8 @@ const STATES: Record<string, TryState> = {
 const selection = which === 'several' ? ['gh#91', 'gh#90'] : which === 'none' || which === 'branch' ? [] : ['gh#91']
 const host = {
   where: 'hosted',
+  /* A host that draws the header, as Kehikot does: the page draws no control of its own. */
+  drawsHeader: true,
   projectPath: '/Users/someone/Projects/kehikko',
   theme: params.get('theme') === 'dark' ? 'dark' : 'light',
   selection,

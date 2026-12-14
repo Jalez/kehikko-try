@@ -9,7 +9,8 @@ import { ID } from '../../manifest.ts'
  * What the screen needs from the host, as a plain object so a screen renders in a test without one: where the page
  * stands, the picks, the space, the kehikko's key, when the tracker reading moved, and the host's acts Try it uses.
  */
-export interface Host extends Pick<ProtocolHost, 'where' | 'projectPath' | 'theme' | 'header' | 'request' | 'openAddress'> {
+export interface Host extends Partial<Pick<ProtocolHost, 'drawsHeader' | 'headerPressed'>>,
+    Pick<ProtocolHost, 'where' | 'projectPath' | 'theme' | 'header' | 'request' | 'openAddress'> {
   selection: readonly string[]
   /** The space the canvas stands in, by its path of ids; `[]` at Root. */
   space: string[]
