@@ -19,18 +19,21 @@ describe('the doors', () => {
   useTries(new Tries({ system: quiet, queue: async () => null }))
   const mcp = (body: Record<string, unknown>) => answer('POST', '/mcp', new URLSearchParams(), { jsonrpc: '2.0', id: 1, ...body }, null)
 
-  test('the MCP door only reads', async () => {
+  test('the MCP door reads and proposes; nothing in it starts, stops or refreshes', async () => {
     const listed = (await mcp({ method: 'tools/list' }))!.body as { result: { tools: { name: string }[] } }
-    expect(listed.result.tools.map((one) => one.name)).toEqual(['read_try'])
+    expect(listed.result.tools.map((one) => one.name)).toEqual(['read_try', 'propose_recipe'])
+    const bad = (await mcp({ method: 'tools/call', params: { name: 'propose_recipe', arguments: { project: '/p/app', recipe: { version: 1, processes: [] }, why: 'x' } } }))!.body as { result: { isError: boolean; content: { text: string }[] } }
+    expect(bad.result.isError).toBe(true)
+    expect(bad.result.content[0]!.text).toContain('processes')
     const read = (await mcp({ method: 'tools/call', params: { name: 'read_try', arguments: { project: '/p/app' } } }))!.body as { result: { content: { text: string }[] } }
     expect(read.result.content[0]!.text).toContain('Nothing has been tried')
     const start = (await mcp({ method: 'tools/call', params: { name: 'start_try', arguments: {} } }))!.body as { result: { isError: boolean; content: { text: string }[] } }
     expect(start.result.isError).toBe(true)
-    expect(start.result.content[0]!.text).toContain('only reads')
+    expect(start.result.content[0]!.text).toContain('the person starts and stops a try')
   })
 
   test('every write needs the page’s ticket', async () => {
-    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report']) {
+    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report']) {
       const reply = await answer('POST', path, new URLSearchParams(), { project: '/p/app' }, null)
       expect(reply!.status).toBe(403)
     }

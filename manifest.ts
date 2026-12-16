@@ -27,7 +27,8 @@ export const DECLARED: Manifest = manifestSchema.parse({
   guidance:
     'This canvas has Try it on it: the person presses Try to see the app as the picked pull or merge request has it. '
     + 'Read what is being tried with `read_try` (its state, its views and their addresses, and a draft recipe when the branch has none). '
-    + 'You never start, stop or refresh a try: those are the person\'s presses. When `read_try` offers a draft recipe, you may commit it as '
+    + 'You never start, stop or refresh a try: those are the person\'s presses. When `read_try` offers a draft recipe, you may test its lines '
+    + 'in your own shell and propose a better one with `propose_recipe` (the person takes it with one press), or commit it as '
     + '`.kehikot/try/recipe.json` in a pull request of its own. When Try it tells you a try failed, read `read_try`, fix the recipe or '
     + 'the environment where you can, and tell the person when Try can be pressed again; never press Try for them.',
   entry: '/app',
@@ -35,7 +36,7 @@ export const DECLARED: Manifest = manifestSchema.parse({
   mcp: {
     url: '/mcp',
     transport: 'http',
-    about: 'What Try it is running in a project: the change tried, its state, its views, and a draft recipe when the branch has none. Read-only: the person starts and stops a try.',
+    about: 'What Try it runs in a project, its views and a draft recipe (read_try); a recipe you propose for the person to take with one press (propose_recipe). The person starts and stops a try.',
   },
   extensions: { emits: [], consumes: [] },
   partless: 'Try it follows the pull or merge request picked on the kehikko, whatever part of the epic it is in.',

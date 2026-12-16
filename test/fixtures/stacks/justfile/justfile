@@ -1,0 +1,4 @@
+default:
+    just --list
+serve:
+    deno run -A server.ts

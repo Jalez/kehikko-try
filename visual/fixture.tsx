@@ -18,8 +18,9 @@ import type { Host } from '../src/wire/use-kehikot.ts'
  *   ?case=running     running on three views, with notes and what it printed.
  *   ?case=moved       running, and the head moved: New commits.
  *   ?case=draft       no recipe: the guess to accept, with what else the repository says.
+ *   ?case=question    no recipe, several apps: the one question, a choice per app.
  *   ?case=found       a recipe written after the press: press Try again.
- *   ?case=failed      a process stopped on its own.
+ *   ?case=failed      a process stopped on its own, with the fix its lines point to.
  *   ?theme=dark       the `dark` class on <html>.
  */
 const params = new URLSearchParams(location.search)
@@ -90,8 +91,25 @@ const STATES: Record<string, TryState> = {
     phase: 'needs-recipe',
     draft: { from: 'A guess from package.json\'s "dev" script, and "dashboard", which the README runs too, installed with bun install --frozen-lockfile.', guess: true, notes: ['A compose file names services (db, redis). Start the ones the app needs, or add them as processes.', 'turbo.json has a persistent dev task: "turbo dev" starts every package\'s dev server, each on its own port.'], recipe: { version: 1, install: ['bun install --frozen-lockfile'], processes: [{ name: 'app', start: 'bun run dev -- --host 127.0.0.1 --port "$PORT" --strictPort', port: 'PORT', env: {}, ready: '/' }], views: [], data: [], cache: [], files: [] } },
   },
+  question: {
+    ...IDLE,
+    change,
+    phase: 'needs-recipe',
+    draft: (() => {
+      const app = (dir: string, start: string) => ({ version: 1 as const, install: ['pnpm install --frozen-lockfile'], processes: [{ name: 'app', start: `cd ${dir} && ${start}`, port: 'PORT', env: {}, ready: '/' }], views: [], data: [], cache: [], files: [] })
+      const docs = app('apps/docs', 'pnpm run dev --host 127.0.0.1 --port "$PORT" --strictPort')
+      const web = app('apps/web', 'pnpm run dev --port "$PORT"')
+      return {
+        from: 'A guess.',
+        guess: true as const,
+        notes: ['The root\'s "dev" (turbo dev) starts every app at once, each on its own port; Try it starts the one you choose.'],
+        recipe: docs,
+        question: { text: 'This repository has 2 apps. Which app do you want to try?', choices: [{ label: 'docs (apps/docs)', recipe: docs, from: 'A guess from apps/docs\'s "dev", installed at the root with pnpm install --frozen-lockfile.' }, { label: 'web (apps/web)', recipe: web, from: 'A guess from apps/web\'s "dev", installed at the root with pnpm install --frozen-lockfile.' }] },
+      }
+    })(),
+  },
   found: { ...IDLE, change, phase: 'needs-recipe', found: true },
-  failed: { ...IDLE, change, phase: 'failed', failure: { key: 'install:0:cold', label: 'Installing: bun install --frozen-lockfile', exit: 1, lines: ['bun install v1.4.4 (38afee6c8)', 'error: lockfile had changes, but lockfile is frozen', 'note: try re-running without --frozen-lockfile and commit the updated lockfile'] }, reported: { by: 'auto', outcome: 'sent', why: '' }, why: 'web stopped (exit 1). Last said: web: error: Cannot find module \'@/canvas\'', log },
+  failed: { ...IDLE, change, phase: 'failed', failure: { key: 'install:0:cold', label: 'Installing: bun install --frozen-lockfile', exit: 1, lines: ['bun install v1.4.4 (38afee6c8)', 'error: lockfile had changes, but lockfile is frozen', 'note: try re-running without --frozen-lockfile and commit the updated lockfile'] }, reported: { by: 'auto', outcome: 'sent', why: '' }, fixes: [{ label: 'Install without a frozen lockfile', why: 'The lockfile is out of date with the manifest in this change.', recipe: { version: 1, install: ['bun install'], processes: [{ name: 'web', start: 'bun run dev', port: 'PORT', env: {}, ready: '/' }], views: [], data: [], cache: [], files: [] } }], why: 'web stopped (exit 1). Last said: web: error: Cannot find module \'@/canvas\'', log },
 }
 const selection = which === 'several' ? ['gh#91', 'gh#90'] : which === 'none' || which === 'branch' ? [] : ['gh#91']
 const host = {

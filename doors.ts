@@ -4,7 +4,7 @@ import { askHost, establishBuild, mintTicket, refuseTicket, type Reply, type Str
 import { KEHIKKO_KEY, PRESS_PASS, manifestSchema, serviceDescriptor, type Manifest } from 'kehikot-module-protocol'
 
 import { DECLARED, ID, VERSION } from './manifest.ts'
-import { changeSchema, readTry, TRY_TOOLS, type Tool } from './server/door.ts'
+import { changeSchema, proposalSchema, readTry, TRY_TOOLS, type Tool } from './server/door.ts'
 import { realSystem, type System } from './server/system.ts'
 import { Tries, type QueueLines } from './server/tries.ts'
 
@@ -89,7 +89,7 @@ interface Rpc {
   params?: { name?: string; arguments?: Record<string, unknown> }
 }
 
-function mcp(rpc: Rpc): Reply {
+async function mcp(rpc: Rpc): Promise<Reply> {
   const reply = (result: unknown) => ok({ jsonrpc: '2.0', id: rpc.id ?? null, result })
   const text = (said: string, isError = false) => reply({ content: [{ type: 'text', text: said }], ...(isError ? { isError } : {}) })
   if (rpc.method === 'initialize') {
@@ -99,10 +99,26 @@ function mcp(rpc: Rpc): Reply {
   if (rpc.method === 'tools/list') return reply({ tools: TRY_TOOLS as readonly Tool[] })
   if (rpc.method === 'tools/call') {
     const name = String(rpc.params?.name ?? '')
-    if (name !== 'read_try') return text(`There is no tool "${name.slice(0, 60)}" here. This door has read_try, and only reads: the person starts and stops a try.`, true)
+    if (name !== 'read_try' && name !== 'propose_recipe') return text(`There is no tool "${name.slice(0, 60)}" here. This door has read_try and propose_recipe: the person starts and stops a try.`, true)
     const project = rpc.params?.arguments?.project
-    if (typeof project !== 'string' || !isAbsolute(project)) return text('Say which project, by its absolute folder: read_try { project }.', true)
-    return text(readTry(project, tries.inProject(project), system.now()))
+    if (typeof project !== 'string' || !isAbsolute(project)) return text(`Say which project, by its absolute folder: ${name} { project }.`, true)
+    if (name === 'propose_recipe') {
+      const read = proposalSchema.safeParse(rpc.params?.arguments)
+      if (!read.success) {
+        const issue = read.error.issues[0]
+        return text(`That recipe does not read${issue?.path.length ? ` (${issue.path.join('.')})` : ''}: ${issue?.message ?? 'it is not a recipe'}.`, true)
+      }
+      return tries.propose(project, read.data.recipe, read.data.why).then(
+        (said) => text(said),
+        (error: unknown) => text(error instanceof Error ? error.message : String(error), true),
+      )
+    }
+    const now = tries.inProject(project)
+    if (now.length > 0) return text(readTry(project, now, system.now()))
+    return tries.draftFor(project).then(
+      (draft) => text(readTry(project, now, system.now(), draft)),
+      () => text(readTry(project, now, system.now())),
+    )
   }
   return { status: 404, body: { jsonrpc: '2.0', id: rpc.id ?? null, error: { code: -32601, message: String(rpc.method) } } }
 }
@@ -151,7 +167,7 @@ export async function answer(
     return ok({ ok: true, state: tries.state(Tries.key(place.project, place.kehikko)) })
   }
 
-  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report'].includes(path)) {
+  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report'].includes(path)) {
     const refused = refuseTicket(ticket, TICKET)
     if (refused) return refused
     if (!body) return bad('That was not a request.')
@@ -172,8 +188,15 @@ export async function answer(
       return ok({ ok: true })
     }
     if (path === '/api/accept') {
-      const why = await tries.accept(place.project, place.kehikko, body.where === 'mine' ? 'mine' : 'repository')
+      const choice = typeof body.choice === 'number' && Number.isInteger(body.choice) && body.choice >= 0 && body.choice < 16 ? body.choice : null
+      const why = await tries.accept(place.project, place.kehikko, body.where === 'mine' ? 'mine' : 'repository', choice)
       return why ? bad(why) : ok({ ok: true })
+    }
+    /* The person's press on one fix of a failed try: the recipe changed where it was read, then Try again. */
+    if (path === '/api/fix') {
+      const at = typeof body.at === 'number' && Number.isInteger(body.at) && body.at >= 0 && body.at < 8 ? body.at : -1
+      const why = await tries.fix(place.project, place.kehikko, at)
+      return why ? bad(why, 409) : ok({ ok: true })
     }
     /* A file the recipe names, shown on the person's press only (first-run credentials): text, at most 64 KiB. */
     if (path === '/api/file') {

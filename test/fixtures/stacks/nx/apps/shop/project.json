@@ -1,0 +1,1 @@
+{ "name": "shop", "targets": { "serve": { "executor": "@nx/vite:dev-server" }, "build": { "executor": "@nx/vite:build" } } }

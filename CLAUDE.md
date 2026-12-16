@@ -11,11 +11,13 @@ is how THIS repository is built, and the rules a change here keeps.
 | `manifest.ts` | Who the module is. `DECLARED`; the version is package.json's. |
 | `doors.ts` | Every door but the page: `/healthz`, `/mcp`, `/api/*`, and the `/api/events` stream. The stream's close is "the last page of this kehikko went", which stops its run. |
 | `engine/refs.ts` | Which change to try from the pick (`pickOf`: one, several, none), its worktree name, the ref its head is fetched from, which remote is its repository, and whether it moved. Pure. |
-| `engine/recipe.ts` | Reading `.kehikot/try/recipe.json` (the protocol's `tryRecipeSchema`), the draft from a Procfile or package.json, the order processes start in (`planOf`, `within.*` first) and each one's env, and the views' addresses. Pure. |
+| `engine/recipe.ts` | Reading `.kehikot/try/recipe.json` (the protocol's `tryRecipeSchema`), the order processes start in (`planOf`, `within.*` first) and each one's env, and the views' addresses. Pure. |
+| `engine/detect.ts` | The draft for any stack: `gather` reads a bounded list of root files and each workspace package one level deep (through what it is handed), `detect` makes the draft, or one question with a choice per app. Pure. Fixtures per stack in `test/fixtures/stacks/`, one row each in `test/stacks.test.ts`. |
+| `engine/fixes.ts` | A failed run's fixes, each the recipe with one change, read from its failure lines. Pure. |
 | `engine/state.ts` | `TryState`, `WARM_MOST` (2), `warmAfter`, and every word said about a try. Pure. |
 | `server/tries.ts` | The engine: one try per kehikko, warm worktrees per repository, installs, leases, readiness. |
 | `server/system.ts` | The one file that touches the computer. Tests replace it. |
-| `server/door.ts` | `read_try`, the one tool. It reads. |
+| `server/door.ts` | `read_try`, which reads, and `propose_recipe`, which keeps an agent's recipe as a proposal the person takes. |
 | `src/header.ts`, `src/app.tsx` | The header (Try, Stop, Refresh, Open views) and the page. `Screen` renders from a plain `Host` and `Server`. |
 | `visual/` | CI shots at 380, 280 and 200 px, light and dark. |
 
@@ -24,7 +26,9 @@ is how THIS repository is built, and the rules a change here keeps.
 - **A try is the person's press.** Try, Stop and Refresh carry no `agents: true` and the MCP door has no tool that
   starts, stops or refreshes. Never add one. Open views is the only item an agent may press.
 - **The app says how it starts.** Never hard-code a command, an app or a module: the recipe is the app's, read with
-  the protocol's schema. A draft runs only after the person accepts it.
+  the protocol's schema. A draft, an agent's proposal and a fix run only after the person's press. Detection runs once
+  when a change without a recipe is tried (or `read_try` asks), never on a timer, and never walks the tree beyond
+  workspace globs one level deep. When it is not sure, one plain question with choices — never a form.
 - **Read-only checkouts.** A try's worktree is detached; nothing here commits, pushes or moves a branch. Fetches go
   into `refs/kehikot-try/*` with `--no-write-fetch-head`.
 - **Scratch for every process.** `scratchEnv` from the protocol, never a list of our own. Installs run with the

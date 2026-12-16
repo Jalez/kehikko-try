@@ -1,0 +1,1 @@
+{ "name": "bun-workspaces", "private": true, "workspaces": ["apps/*", "packages/*"], "scripts": { "build": "bun run --filter '*' build" } }
