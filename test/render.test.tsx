@@ -283,6 +283,41 @@ describe('the About panel', () => {
     expect(about.textContent).toContain('2 files')
   })
 
+  test('its commits, as text: short sha and title, newest last, folded after a few, and how many more the tracker has', async () => {
+    const sha = (n: number) => n.toString(16).padStart(40, '0')
+    const commits = Array.from({ length: 7 }, (_, i) => ({ sha: sha(i + 1), title: i === 6 ? '<b>fix</b>: the last' : `step ${i + 1}`, author: 'ann' }))
+    const change = { ...detailed('Why.', []), detail: { ...detailed('Why.', []).detail, commits, commitsClipped: true, commitCount: 19 } }
+    const { host } = makeHost(['gh#7'], [change])
+    const { server } = makeServer()
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    const list = page.container.querySelector('[data-commits]')!
+    expect(list.textContent).toContain('19 commits')
+    const shown = () => [...list.querySelectorAll('[data-commit]')]
+    expect(shown().map((one) => one.textContent)).toEqual([
+      `${sha(4).slice(0, 7)}step 4`,
+      `${sha(5).slice(0, 7)}step 5`,
+      `${sha(6).slice(0, 7)}step 6`,
+      `${sha(7).slice(0, 7)}<b>fix</b>: the last`,
+    ])
+    expect(list.querySelector('b, a')).toBeNull()
+    expect(shown()[3]!.getAttribute('title')).toContain(sha(7))
+    fireEvent.click(page.getByText('Show 3 earlier'))
+    expect(shown()).toHaveLength(7)
+    expect(list.querySelector('[data-commits-beyond]')!.textContent).toBe('12 more on the tracker')
+    fireEvent.click(page.getByText('Show fewer'))
+    expect(shown()).toHaveLength(4)
+  })
+
+  test('no commits read (an older host): no commits line at all', async () => {
+    const { host } = makeHost(['gh#7'], [detailed('Why.', [])])
+    const { server } = makeServer()
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    expect(page.container.querySelector('[data-about]')).toBeTruthy()
+    expect(page.container.querySelector('[data-commits]')).toBeNull()
+  })
+
   test('detail not read yet: says so, and asks again when the tracker reading moves', async () => {
     const { host, calls } = makeHost(['gh#7'], [row('gh#7', 7)])
     const { server } = makeServer()

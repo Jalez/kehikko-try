@@ -5,7 +5,7 @@ import { ask, follow } from 'kehikot-module-protocol/client'
 import { Cover, coverFor, useServerStanding } from 'kehikot-module-protocol/client/react'
 
 import { branchTarget, changeOf, keyOf, moved, pickOf, type Change, type Choice } from '../engine/refs.ts'
-import { TOP_LEVEL, aboutOf, foldBody, type About } from '../engine/about.ts'
+import { TOP_LEVEL, aboutOf, foldBody, foldCommits, type About, type AboutCommit } from '../engine/about.ts'
 import { fileLocation, hunkLocation, hunkSaid, locateSaid, type Hunk, type LocateAnswer } from '../engine/locations.ts'
 import { recipeText, type Draft } from '../engine/recipe.ts'
 import type { TryRecipe } from 'kehikot-module-protocol'
@@ -393,6 +393,7 @@ function AboutPanel({ about, host, server, place, warm }: { about: About; host: 
           ) : (
             <p className="text-xs text-muted-foreground">No description.</p>
           )}
+          {about.commits && about.commits.length > 0 ? <Commits key={about.ref} commits={about.commits} total={about.commitTotal} beyond={about.commitsBeyond} /> : null}
           {stat.files > 0 ? (
             <div className="flex flex-col gap-0.5 text-xs" aria-label="Files by area">
               <p className="text-muted-foreground">
@@ -435,6 +436,47 @@ function AboutPanel({ about, host, server, place, warm }: { about: About; host: 
         </>
       )}
     </section>
+  )
+}
+
+/**
+ * A change's commits, newest last: each its short sha and title, as text, cut where it does not fit and whole in its
+ * tooltip. The newest few are shown; the earlier ones fold away, and what the tracker has beyond the reading is said.
+ */
+function Commits({ commits, total, beyond }: { commits: AboutCommit[]; total: number; beyond: number | 'some' }) {
+  const [whole, setWhole] = useState(false)
+  const { shown, earlier } = foldCommits(commits, whole)
+  const toggle = (label: string) => (
+    <div>
+      <Button size="sm" variant="ghost" className="h-6 px-1 text-xs" onClick={() => setWhole(!whole)}>
+        {label}
+      </Button>
+    </div>
+  )
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5 text-xs" aria-label="Commits" data-commits>
+      <p className="text-muted-foreground">{plural(total, 'commit')}</p>
+      {earlier > 0 ? toggle(`Show ${earlier} earlier`) : null}
+      {earlier === 0 && beyond !== 0 ? (
+        <p className="text-muted-foreground" data-commits-beyond>
+          {beyond === 'some' ? 'More on the tracker' : `${beyond} more on the tracker`}
+        </p>
+      ) : null}
+      <ol className="flex min-w-0 flex-col gap-0.5">
+        {shown.map((commit) => (
+          <li
+            key={commit.sha}
+            className="flex min-w-0 items-baseline gap-2"
+            title={[commit.title, [commit.sha, commit.author].filter(Boolean).join(' · ')].filter(Boolean).join('\n')}
+            data-commit={commit.sha}
+          >
+            <span className="shrink-0 font-mono text-muted-foreground">{commit.short}</span>
+            <span className={`min-w-0 flex-1 truncate${commit.title ? '' : ' text-muted-foreground'}`}>{commit.title || 'No message'}</span>
+          </li>
+        ))}
+      </ol>
+      {whole && foldCommits(commits, false).earlier > 0 ? toggle('Show fewer') : null}
+    </div>
   )
 }
 

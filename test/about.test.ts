@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { aboutOf, areaOf, diffstatOf, foldBody } from '../engine/about.ts'
+import { aboutOf, areaOf, COMMITS_FEW, diffstatOf, foldBody, foldCommits } from '../engine/about.ts'
 
 const row = (detail?: Record<string, unknown>) =>
   ({
@@ -77,5 +77,39 @@ describe('aboutOf', () => {
     const about = aboutOf({ ...(row({ headSha: 'a'.repeat(40), files: [{ path: 'src/b.ts' }, { path: 'README.md' }, { path: 'src/a.ts' }] }) as object), baseBranch: 'main' } as never)!
     expect(about).toMatchObject({ ref: 'gh#7', change: { tracker: 'github', host: 'github.com', repo: 'Jalez/app', number: 7 }, head: 'a'.repeat(40), base: 'main' })
     expect(about.filesIn).toEqual({ src: ['src/b.ts', 'src/a.ts'], 'top level': ['README.md'] })
+  })
+})
+
+describe('commits', () => {
+  const sha = (n: number) => n.toString(16).padStart(40, '0')
+  const commits = (n: number) => Array.from({ length: n }, (_, i) => ({ sha: sha(i + 1), title: `c${i + 1}`, author: 'ann', at: '2026-12-10T00:00:00.000Z' }))
+
+  test('a detail with commits carries them oldest first, each with its short sha', () => {
+    const about = aboutOf(row({ commits: [{ sha: sha(1), title: 'feat: first' }, { sha: sha(2), title: '' }], commitCount: 2 }))!
+    expect(about.commits).toEqual([
+      { sha: sha(1), short: sha(1).slice(0, 7), title: 'feat: first' },
+      { sha: sha(2), short: sha(2).slice(0, 7), title: '' },
+    ])
+    expect(about.commitsBeyond).toBe(0)
+  })
+
+  test('a detail from a host that does not read commits has none to show, which is not "no commits"', () => {
+    expect(aboutOf(row({ body: 'Why.' }))!.commits).toBeNull()
+    expect(aboutOf(row())!.commits).toBeNull()
+  })
+
+  test('clipped: how many more the tracker counted, or "some" when it did not say', () => {
+    expect(aboutOf(row({ commits: commits(50), commitsClipped: true, commitCount: 62 }))!.commitsBeyond).toBe(12)
+    expect(aboutOf(row({ commits: commits(50), commitsClipped: true }))!.commitsBeyond).toBe('some')
+  })
+
+  test('folded: the newest few, newest last, and how many earlier ones are folded away', () => {
+    const all = aboutOf(row({ commits: commits(9) }))!.commits!
+    const folded = foldCommits(all, false)
+    expect(folded.shown.map((c) => c.title)).toEqual(all.slice(-COMMITS_FEW).map((c) => c.title))
+    expect(folded.shown.at(-1)!.title).toBe('c9')
+    expect(folded.earlier).toBe(9 - COMMITS_FEW)
+    expect(foldCommits(all, true)).toEqual({ shown: all, earlier: 0 })
+    expect(foldCommits(all.slice(0, 2), false)).toEqual({ shown: all.slice(0, 2), earlier: 0 })
   })
 })
