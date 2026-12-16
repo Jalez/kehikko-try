@@ -54,6 +54,13 @@ describe('a failed run proposes the fix as a change to the recipe', () => {
     expect(fixes[0]!.recipe.install).toEqual(['bun install'])
   })
 
+  test('pnpm refusing build scripts nobody approved: install without failing on them', () => {
+    const pnpm = tryRecipeSchema.parse({ version: 1, install: ['pnpm install --frozen-lockfile'], processes: [{ name: 'app', start: 'pnpm run dev' }] })
+    const fixes = fixesFor({ recipe: pnpm, failure: failure('install:0:cold', ['ERR_PNPM_IGNORED_BUILDS  Ignored build scripts: esbuild.', 'Run "pnpm approve-builds" to pick which dependencies should be allowed to run scripts.']), envExample: null, install: [] })
+    expect(fixes[0]!.recipe.install).toEqual(['pnpm install --frozen-lockfile --config.strict-dep-builds=false'])
+    expect(fixes[0]!.recipe.processes[0]!.start).toBe('pnpm --config.verify-deps-before-run=false run dev')
+  })
+
   test('nothing it knows: no fix, never a guess', () => {
     expect(fixesFor({ recipe: vite, failure: failure('process:app', ['TypeError: x is undefined']), envExample: null, install: [] })).toEqual([])
     expect(fixesFor({ recipe: vite, failure: null, envExample: null, install: [] })).toEqual([])

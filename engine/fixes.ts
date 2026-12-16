@@ -121,6 +121,14 @@ export function fixesFor(facts: FixFacts): Fix[] {
     add('Install without a frozen lockfile', 'The lockfile is out of date with the manifest in this change.', { ...recipe, install })
   }
 
+  /* pnpm refusing build scripts nobody approved (`onlyBuiltDependencies`): warn, as pnpm 9 did, rather than fail. */
+  if (failure.key.includes('install:') && /pnpm approve-builds|ERR_PNPM_IGNORED_BUILDS/.test(text)) {
+    const install = recipe.install.map((line) => (/^pnpm install\b/.test(line) && !line.includes('strict-dep-builds') ? `${line} --config.strict-dep-builds=false` : line))
+    /* pnpm checks the install again before `pnpm run`, and would refuse the same way: the recipe's install already ran. */
+    const processes = recipe.processes.map((one) => ({ ...one, start: one.start.replace(/(^|&& )pnpm run /, '$1pnpm --config.verify-deps-before-run=false run ') }))
+    add('Install without approving build scripts', 'pnpm refused to install because no one approved some packages\' build scripts. They are skipped, as older pnpm did.', { ...recipe, install, processes })
+  }
+
   /* Nothing installed: the stack's install first. */
   if (NOT_INSTALLED.test(text)) {
     const missing = facts.install.filter((line) => !recipe.install.includes(line))

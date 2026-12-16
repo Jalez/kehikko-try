@@ -15,6 +15,7 @@ import { createServer } from 'node:net'
 import { dirname, join } from 'node:path'
 
 import { detect, gather } from '../engine/detect.ts'
+import { fixesFor } from '../engine/fixes.ts'
 
 const FIXTURES = join(import.meta.dir, '..', 'test', 'fixtures', 'stacks')
 const VITE_PAGE = { 'index.html': '<!doctype html><title>ok</title><p>ok</p>\n' }
@@ -93,6 +94,8 @@ for (const [stack, how] of Object.entries(RUNNABLE)) {
     if (existsSync(join(dir, lock)) && statSync(join(dir, lock)).size === 0) rmSync(join(dir, lock))
   }
   for (const line of how.lock ?? []) spawnSync('sh', ['-c', line], { cwd: dir, stdio: 'ignore' })
+  /* Only the lockfile: what making it installed is removed, so the timed install is the try's own (the package cache stays warm). */
+  for (const made of ['node_modules', '.venv', 'target']) rmSync(join(dir, made), { recursive: true, force: true })
 
   /* First time in this project: the draft. */
   const began = performance.now()
@@ -112,25 +115,39 @@ for (const [stack, how] of Object.entries(RUNNABLE)) {
     rows.push(`| ${stack} | no draft | | | |`)
     continue
   }
-  const recipe = draft.question ? draft.question.choices[how.choice ?? 0]!.recipe : draft.recipe
-  const presses = draft.question ? 2 : 1
+  let recipe = draft.question ? draft.question.choices[how.choice ?? 0]!.recipe : draft.recipe
+  let presses = draft.question ? 2 : 1
 
-  /* The press: install, then the process on a port of its own, until it answers. */
+  /* The press: install, then the process on a port of its own, until it answers. A failed install offers its fix, taken as the person would: one more press. */
   const installBegan = performance.now()
   let failed: string | null = null
-  for (const line of recipe.install) {
+  const fixed: string[] = []
+  for (let at = 0; at < recipe.install.length; at++) {
+    const line = recipe.install[at]!
     const ran = spawnSync('sh', ['-c', line], { cwd: dir, encoding: 'utf8', maxBuffer: 64 << 20 })
-    if (ran.status !== 0) {
-      failed = `install failed: ${line}: ${(ran.stderr || ran.stdout).trim().split('\n').slice(-2).join(' ')}`
-      break
+    if (ran.status === 0) continue
+    const lines = `${ran.stdout}\n${ran.stderr}`.trim().split('\n').slice(-30)
+    const fix = fixed.length === 0 ? fixesFor({ recipe, failure: { key: `install:${at}:cold`, lines }, envExample: null, install: [] })[0] : undefined
+    if (fix) {
+      fixed.push(fix.label)
+      recipe = fix.recipe
+      presses++
+      at = -1
+      continue
     }
+    failed = `install failed: ${line}: ${lines.slice(-2).join(' ')}`
+    break
   }
   const installed = performance.now() - installBegan
   let started = 0
   if (!failed) {
     const process0 = recipe.processes[0]!
     const port = await freePort()
-    const child = spawn('sh', ['-c', process0.start], { cwd: dir, env: { ...process.env, [process0.port]: String(port), BROWSER: 'none', CI: '1' }, detached: true, stdio: 'ignore' })
+    const child = spawn('sh', ['-c', process0.start], { cwd: dir, env: { ...process.env, [process0.port]: String(port), BROWSER: 'none', CI: '1' }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    let said = ''
+    const hear = (chunk: Buffer) => void (said = `${said}${chunk}`.slice(-2000))
+    child.stdout!.on('data', hear)
+    child.stderr!.on('data', hear)
     const startBegan = performance.now()
     let up = false
     while (performance.now() - startBegan < 180_000) {
@@ -145,10 +162,13 @@ for (const [stack, how] of Object.entries(RUNNABLE)) {
     try {
       process.kill(-child.pid!, 'SIGTERM')
     } catch {}
-    if (!up) failed = child.exitCode !== null ? `exited ${child.exitCode} before answering` : 'did not answer in 180 s'
+    if (!up) {
+      failed = child.exitCode !== null ? `exited ${child.exitCode} before answering` : 'did not answer in 180 s'
+      console.log(`${stack}: ${process0.start}\n${said.trim().split('\n').slice(-12).join('\n')}`)
+    }
   }
   const total = performance.now() - began
-  rows.push(`| ${stack} | ${drafted.toFixed(1)} ms, ${presses} press${presses > 1 ? 'es' : ''} | ${seconds(installed)} | ${failed ? failed : seconds(started)} | ${failed ? '—' : seconds(total)} |`)
+  rows.push(`| ${stack} | ${drafted.toFixed(1)} ms, ${presses} press${presses > 1 ? 'es' : ''}${fixed.length ? ` (fix: ${fixed.join(', ')})` : ''} | ${seconds(installed)} | ${failed ? failed : seconds(started)} | ${failed ? '—' : seconds(total)} |`)
   console.log(rows.at(-1))
 }
 
