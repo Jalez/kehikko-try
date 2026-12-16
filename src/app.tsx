@@ -410,7 +410,7 @@ function AboutPanel({ about, host, server, place, warm }: { about: About; host: 
                     </div>
                     <ul className="flex min-w-0 flex-col pl-2">
                       {(about.filesIn[area.name] ?? []).map((path) => (
-                        <li key={path} className="flex min-w-0 flex-wrap items-baseline gap-x-1" data-file={path}>
+                        <li key={path} className="flex min-w-0 flex-wrap items-baseline gap-x-2.5" data-file={path}>
                           <button type="button" className="min-w-0 max-w-full truncate text-left font-mono underline-offset-2 hover:underline" title={`Go to ${path}`} onClick={() => void go(path, null)}>
                             {area.name === TOP_LEVEL ? path : path.slice(area.name.length + 1)}
                           </button>
