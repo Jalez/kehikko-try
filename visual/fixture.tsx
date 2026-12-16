@@ -9,7 +9,7 @@ import type { Host } from '../src/wire/use-kehikot.ts'
 /*
  * The page `shoot.mjs` photographs: Try it's own `Screen`, as wide as the window, from a made-up host and server —
  * no Kehikot, no network. Query:
- *   ?case=idle        one change picked, nothing tried yet.
+ *   ?case=idle        one change picked, nothing tried yet: About shows its description, folded, and files by area.
  *   ?case=several     two picked, one with a long title: says so and offers both, the long one cut with an ellipsis.
  *   ?case=branch      nothing picked, and the space works on a branch: Try tries it.
  *   ?case=none        nothing picked: offers the open changes the space holds.
@@ -30,7 +30,33 @@ document.documentElement.classList.toggle('dark', params.get('theme') === 'dark'
 const row = (number: number, title: string) => ({
   ref: `gh#${number}`, tracker: 'github', host: 'github.com', repo: 'Jalez/kehikko', number, kind: 'change', state: 'open', title, url: '', labels: [], assignees: [], links: [], readAt: '2026-12-10T00:00:00Z',
 })
-const ONE = row(91, 'Remove the retired ~/.roadmap home and the ROADMAP_* names')
+const ONE = {
+  ...row(91, 'Remove the retired ~/.roadmap home and the ROADMAP_* names'),
+  /* The detail About shows: a description that folds after six lines, and files in several areas. */
+  detail: {
+    body: [
+      '## What',
+      'The host no longer reads or writes ~/.roadmap, and every ROADMAP_* variable is now spelled KEHIKOT_*.',
+      '',
+      '## Why',
+      'The rename finished in 0.40; the old home only confused people who looked for their data.',
+      '',
+      '## How to check',
+      '- Start Kehikot with an old ~/.roadmap folder: it is left alone.',
+      '- grep -r ROADMAP_ server/ finds nothing.',
+    ].join('\n'),
+    bodyClipped: false,
+    files: [
+      { path: 'server/machineDirs.ts', additions: 12, deletions: 48 },
+      { path: 'server/hostData.ts', additions: 4, deletions: 19 },
+      { path: 'packages/kehikot-module-protocol-compat/src/environment-names.ts', additions: 30, deletions: 2 },
+      { path: 'test/setup.ts', additions: 3, deletions: 9 },
+      { path: 'CLAUDE.md', additions: 2, deletions: 6 },
+    ],
+    filesClipped: false,
+    readAt: '2026-12-10T00:00:00Z',
+  },
+}
 const TWO = row(90, 'Switching project no longer silences the other projects, and the Inbox keeps every project’s dots while you are away')
 const change = ONE as unknown as NonNullable<TryState['change']>
 const views = [

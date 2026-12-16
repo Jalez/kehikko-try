@@ -11,6 +11,7 @@ is how THIS repository is built, and the rules a change here keeps.
 | `manifest.ts` | Who the module is. `DECLARED`; the version is package.json's. |
 | `doors.ts` | Every door but the page: `/healthz`, `/mcp`, `/api/*`, and the `/api/events` stream. The stream's close is "the last page of this kehikko went", which stops its run. |
 | `engine/refs.ts` | Which change to try from the pick (`pickOf`: one, several, none), its worktree name, the ref its head is fetched from, which remote is its repository, and whether it moved. Pure. |
+| `engine/about.ts` | What the picked change is about, from the tracker reading's `detail` only: title, description folded (`foldBody`), files grouped by area (`areaOf`, `diffstatOf`). Pure; nothing runs for it. |
 | `engine/recipe.ts` | Reading `.kehikot/try/recipe.json` (the protocol's `tryRecipeSchema`), the order processes start in (`planOf`, `within.*` first) and each one's env, and the views' addresses. Pure. |
 | `engine/detect.ts` | The draft for any stack: `gather` reads a bounded list of root files and each workspace package one level deep (through what it is handed), `detect` makes the draft, or one question with a choice per app. Pure. Fixtures per stack in `test/fixtures/stacks/`, one row each in `test/stacks.test.ts`. |
 | `engine/fixes.ts` | A failed run's fixes, each the recipe with one change, read from its failure lines. Pure. |

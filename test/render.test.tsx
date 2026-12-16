@@ -14,6 +14,7 @@ const row = (ref: string, number: number, kind = 'change') => ({
 function makeHost(selection: string[], rows: unknown[], held: unknown[] = [], spaceBranch: string | null = null) {
   const headers: unknown[][] = []
   const opened: string[] = []
+  const calls: { method: string; params: unknown }[] = []
   const host: Host = {
     where: 'hosted',
     projectPath: '/p/app',
@@ -25,10 +26,10 @@ function makeHost(selection: string[], rows: unknown[], held: unknown[] = [], sp
     spaceBranch,
     spaceName: 'Auth',
     header: (items: unknown[]) => void headers.push(items),
-    request: async (_method: string, params: unknown) => ({ rows: (params as { refs?: unknown }).refs ? rows : held, sources: [], at: '2026-12-10T00:00:00Z' }),
+    request: async (method: string, params: unknown) => (calls.push({ method, params }), { rows: (params as { refs?: unknown }).refs ? rows : held, sources: [], at: '2026-12-10T00:00:00Z' }),
     openAddress: async (url: string, options?: { slot?: string }) => (opened.push(options?.slot ? `${options.slot} ${url}` : url), { outcome: 'shown', why: '' }),
   } as unknown as Host
-  return { host, headers, opened }
+  return { host, headers, opened, calls }
 }
 
 function makeServer() {
@@ -245,5 +246,56 @@ describe('the page', () => {
     fireEvent.click(page.getByText('Set DATABASE_URL from .env.example'))
     await settle()
     expect(posted.find((one) => one.path === 'api/fix')!.body.at).toBe(0)
+  })
+})
+
+describe('the About panel', () => {
+  const detailed = (body: string, files: unknown[]) => ({
+    ...row('gh#7', 7),
+    title: 'Add the About panel',
+    detail: { body, bodyClipped: false, files, filesClipped: false, readAt: '2026-12-10T00:00:00Z' },
+  })
+
+  test('the picked change: asks its detail by ref, shows its body as text, folded, and its diffstat by area', async () => {
+    const body = ['<b>Why</b> [link](https://x.test)', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'].join('\n')
+    const { host, calls } = makeHost(['gh#7'], [detailed(body, [{ path: 'src/a.ts', additions: 3, deletions: 1 }, { path: 'packages/ui/b.tsx', additions: 10, deletions: 0 }])])
+    const { server } = makeServer()
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    expect(calls).toContainEqual({ method: 'tracker.get', params: { refs: ['gh#7'], detail: 'detail' } })
+    const about = page.container.querySelector('[data-about]')!
+    expect(about).toBeTruthy()
+    expect(about.textContent).toContain('#7 Add the About panel')
+    const text = about.querySelector('[data-about-body]')!
+    expect(text.querySelector('b, a')).toBeNull()
+    expect(text.textContent).toContain('<b>Why</b> [link](https://x.test)\ntwo')
+    expect(text.textContent).not.toContain('eight')
+    fireEvent.click(page.getByText('Show 2 more lines'))
+    expect(about.querySelector('[data-about-body]')!.textContent).toContain('eight')
+    const areas = [...about.querySelectorAll('[data-area]')].map((one) => one.textContent)
+    expect(areas[0]).toContain('packages/ui')
+    expect(areas[0]).toContain('+10')
+    expect(areas[1]).toContain('src')
+    expect(about.textContent).toContain('2 files')
+  })
+
+  test('detail not read yet: says so, and asks again when the tracker reading moves', async () => {
+    const { host, calls } = makeHost(['gh#7'], [row('gh#7', 7)])
+    const { server } = makeServer()
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    expect(page.container.querySelector('[data-about]')!.textContent).toContain('Reading the description')
+    const before = calls.filter((one) => (one.params as { detail?: string }).detail === 'detail').length
+    page.rerender(<Screen host={{ ...host, trackerAt: '2026-12-10T00:01:00Z' }} server={server} />)
+    await settle()
+    expect(calls.filter((one) => (one.params as { detail?: string }).detail === 'detail').length).toBe(before + 1)
+  })
+
+  test('nothing picked: no About panel', async () => {
+    const { host } = makeHost([], [], [row('gh#3', 3)])
+    const { server } = makeServer()
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    expect(page.container.querySelector('[data-about]')).toBeNull()
   })
 })
