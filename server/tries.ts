@@ -2,7 +2,9 @@ import { dirname, basename, join } from 'node:path'
 
 import { TRY_RECIPE_FILE, TRY_RECIPE_FILES, WORK_COMMAND, WORK_PORTS, leaseLineFor, scratchEnv, scratchFolders, type TryRecipe } from 'kehikot-module-protocol'
 
-import { draftRecipe, envOf, planOf, readRecipe, recipeText, viewsAt } from '../engine/recipe.ts'
+import { envOf, planOf, readRecipe, recipeText, viewsAt } from '../engine/recipe.ts'
+import { detect, gather, type Draft, type Looked } from '../engine/detect.ts'
+import { fixesFor } from '../engine/fixes.ts'
 import { BRANCH, TRIED_FOLDER, headRefOf, keptRefOf, remoteFor, remoteForRepo, slugOf, type Change } from '../engine/refs.ts'
 import { BUSY, IDLE, WARM_MOST, changeSaid, warmAfter, type TryState } from '../engine/state.ts'
 import { folderKey, quoted, type Child, type System } from './system.ts'
@@ -88,6 +90,10 @@ interface Run {
   repo: string | null
   /** A log line waits to be told with the next ones (`#log`). */
   telling: ReturnType<typeof setTimeout> | null
+  /** The try's checkout, once made: where a failure's fix reads `.env.example` and the stack. */
+  dir?: string
+  /** The file the recipe in use was read from, when a fix may be written there: the checkout's or the person's own, never the branch's. */
+  recipeAt?: string | null
 }
 
 const LOG_MOST = 60
@@ -118,6 +124,9 @@ export class Tries {
   #set(key: string, run: Run, patch: Partial<TryState>): void {
     if (this.#runs.get(key) !== run) return
     run.state = { ...run.state, ...patch }
+    /* A failure is read once, when it happens: the fixes it shows, each one press. Never on a timer. */
+    if (patch.phase === 'failed' && patch.fixes === undefined) run.state = { ...run.state, fixes: this.#fixesOf(run) }
+    else if (patch.phase !== undefined && patch.phase !== 'failed' && patch.fixes === undefined) run.state = { ...run.state, fixes: [] }
     this.options.changed?.(key)
   }
 
@@ -206,26 +215,117 @@ export class Tries {
    * committed: `.kehikot/try/recipe.json`, or `kehikot.try.json` at the root when the repository ignores `.kehikot/`.
    * Then Try.
    */
-  async accept(project: string, kehikko: string | null, where: 'mine' | 'repository' = 'repository'): Promise<string | null> {
+  async accept(project: string, kehikko: string | null, where: 'mine' | 'repository' = 'repository', choice: number | null = null): Promise<string | null> {
     const key = Tries.key(project, kehikko)
     const run = this.#runs.get(key)
     if (!run || run.state.phase !== 'needs-recipe' || !run.state.draft || !run.state.change) return 'There is no draft to accept.'
+    const question = run.state.draft.question
+    if (question && (choice === null || !question.choices[choice])) return `Answer first: ${question.text}`
+    const chosen = question && choice !== null ? question.choices[choice]!.recipe : run.state.draft.recipe
     const { system } = this.options
     const top = await this.#top(project)
     if (where === 'mine') {
       const file = this.#mineFile(top)
       system.folder(dirname(file))
-      system.write(file, recipeText(run.state.draft.recipe))
+      system.write(file, recipeText(chosen))
     } else {
       const ignored = (await system.run(['git', 'check-ignore', '-q', TRY_RECIPE_FILE], { cwd: top })).code === 0
       const name = ignored ? TRY_RECIPE_FILES[1] : TRY_RECIPE_FILE
       const file = join(top, name)
       if (system.exists(file)) return `${name} is already in your checkout.`
       system.folder(dirname(file))
-      system.write(file, recipeText(run.state.draft.recipe))
+      system.write(file, recipeText(chosen))
     }
+    system.remove(this.#proposalFile(top))
     await this.try(project, kehikko, run.state.change)
     return null
+  }
+
+  /**
+   * The person's press on one fix of a failed try: the recipe with that change, written where it was read (their
+   * checkout or Try it's keeping for them), then Try again. The branch's own recipe is the branch's: not written.
+   */
+  async fix(project: string, kehikko: string | null, at: number): Promise<string | null> {
+    const key = Tries.key(project, kehikko)
+    const run = this.#runs.get(key)
+    const fix = run?.state.phase === 'failed' ? run.state.fixes[at] : undefined
+    if (!run || !fix || !run.state.change) return 'There is no such fix to take.'
+    if (!run.recipeAt) return 'The recipe is the branch\'s own: change it in the branch.'
+    const { system } = this.options
+    system.folder(dirname(run.recipeAt))
+    system.write(run.recipeAt, recipeText(fix.recipe))
+    await this.try(project, kehikko, run.state.change)
+    return null
+  }
+
+  /**
+   * An agent's recipe for a repository, kept as a proposal (never run): shown in place of the draft when a try waits
+   * for a recipe, and as a fix when the try failed. The person takes it with one press, or not. Answers what became of it.
+   */
+  async propose(project: string, recipe: TryRecipe, why: string): Promise<string> {
+    const { system } = this.options
+    const top = await this.#top(project)
+    const file = this.#proposalFile(top)
+    const from = `An agent proposed this: ${why.trim().slice(0, 300) || 'no reason given'}.`
+    system.folder(dirname(file))
+    system.write(file, JSON.stringify({ from, recipe }))
+    const said: string[] = [`Kept for ${top}. Nothing runs until the person takes it.`]
+    for (const [key, run] of this.#runs) {
+      if (run.project !== project) continue
+      if (run.state.phase === 'needs-recipe') {
+        this.#set(key, run, { draft: { recipe, from, guess: true, notes: [] } })
+        said.push(`Shown on kehikko ${run.kehikko ?? '(none)'} in place of the draft, with "Use this recipe".`)
+      } else if (run.state.phase === 'failed' && run.recipeAt) {
+        this.#set(key, run, { fixes: [{ label: 'Use the agent\'s recipe', why: from, recipe }, ...run.state.fixes].slice(0, 4) })
+        said.push(`Offered on kehikko ${run.kehikko ?? '(none)'} as a fix of the failed try.`)
+      }
+    }
+    return said.join(' ')
+  }
+
+  /** A draft for a project before anything is tried there (read_try): what detection makes of the person's checkout. */
+  async draftFor(project: string): Promise<Draft | null> {
+    return detect(gather(this.#looked(await this.#top(project))))
+  }
+
+  #proposalFile(top: string): string {
+    return join(tryDir(this.options.system.env), 'proposals', `${folderKey(top)}.json`)
+  }
+
+  #proposal(top: string): Draft | null {
+    try {
+      const kept = JSON.parse(this.options.system.read(this.#proposalFile(top)) ?? 'null') as { from?: unknown; recipe?: unknown } | null
+      const read = kept ? readRecipe(JSON.stringify(kept.recipe)) : null
+      return read?.ok && typeof kept?.from === 'string' ? { recipe: read.recipe, from: kept.from, guess: true, notes: [] } : null
+    } catch {
+      return null
+    }
+  }
+
+  /** The computer as detection sees it, rooted at one checkout. */
+  #looked(dir: string): Looked {
+    const { system } = this.options
+    return {
+      read: (path) => system.read(join(dir, path)),
+      exists: (path) => system.exists(join(dir, path)),
+      folders: (path) => system.folders(join(dir, path)).map((one) => one.name),
+    }
+  }
+
+  /** The fixes a failed run shows: read from its failure, the recipe in use and the checkout's `.env.example`. */
+  #fixesOf(run: Run) {
+    const text = run.state.recipe?.text
+    const read = text ? readRecipe(text) : null
+    if (!read?.ok || !run.dir || !run.recipeAt) return []
+    const { system } = this.options
+    const tree = gather(this.#looked(run.dir))
+    return fixesFor({
+      recipe: read.recipe,
+      failure: run.state.failure,
+      why: run.state.why,
+      envExample: system.read(join(run.dir, '.env.example')) ?? system.read(join(run.dir, '.env.sample')),
+      install: detect(tree)?.recipe.install ?? [],
+    })
   }
 
   /** The recipe Try it keeps for the person for one repository (Jalez/kehikko#773): in its machine-level store. */
@@ -355,18 +455,10 @@ export class Tries {
        for them, else a draft to accept. */
     const places = this.#recipePlaces(dir, top)
     const own = places.reduce<ReturnType<typeof readRecipe>>((found, path) => found ?? readRecipe(system.read(path)), null)
+    run.dir = dir
     if (own === null) {
-      const lockfiles = ['bun.lock', 'bun.lockb', 'pnpm-lock.yaml', 'yarn.lock', 'package-lock.json'].filter((name) => system.exists(join(dir, name)))
-      const read = (name: string) => system.read(join(dir, name))
-      const draft = draftRecipe({
-        packageJson: read('package.json'),
-        procfile: read('Procfile'),
-        lockfiles,
-        readme: read('README.md'),
-        contributing: read('CONTRIBUTING.md'),
-        turbo: read('turbo.json'),
-        compose: read('compose.yaml') ?? read('compose.yml') ?? read('docker-compose.yml') ?? read('docker-compose.yaml'),
-      })
+      /* Read once, now that a change without a recipe is tried: an agent's proposal first, else what the stack says. */
+      const draft = this.#proposal(top) ?? detect(gather(this.#looked(dir)))
       this.#set(key, run, { phase: 'needs-recipe', since: system.now(), draft, found: false })
       /* A recipe written after the press is noticed, and said, never run on its own: "Recipe found: press Try again". */
       run.unwatch = system.watch(places, () => {
@@ -378,6 +470,7 @@ export class Tries {
     /* Where it came from, for a report: the branch's two places, the checkout's two, then the person's own. */
     const at = places.findIndex((path) => readRecipe(system.read(path)) !== null)
     const from: RecipeFrom = at < 2 ? 'branch' : at < 4 ? 'checkout' : 'mine'
+    run.recipeAt = from === 'branch' ? null : places[at]!
     if (!own.ok) {
       this.#set(key, run, { recipe: { text: system.read(places[at]!) ?? '', from } })
       throw new Error(own.why)

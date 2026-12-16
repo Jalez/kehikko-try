@@ -1,5 +1,6 @@
 import type { Change } from './refs.ts'
 import type { Draft, OpenView } from './recipe.ts'
+import type { Fix } from './fixes.ts'
 import type { PlannedStep, Step } from './progress.ts'
 import type { Failure, RecipeFrom } from './report.ts'
 
@@ -57,9 +58,11 @@ export interface TryState {
   takes: string | null
   /** What became of telling the kehikko's agent about this failure: by itself once, or on the person's press. */
   reported: { by: 'auto' | 'person'; outcome: 'sent' | 'declined'; why: string } | null
+  /** When it failed: what would fix it, each the recipe with one change, taken with one press. */
+  fixes: Fix[]
 }
 
-export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null, failure: null, recipe: null, reported: null, takes: null }
+export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null, failure: null, recipe: null, reported: null, takes: null, fixes: [] }
 
 /** The warm list after `key` was tried: it first, at most `most`; and what fell off, to remove. */
 export function warmAfter(list: readonly string[], key: string, most: number = WARM_MOST): { list: string[]; dropped: string[] } {

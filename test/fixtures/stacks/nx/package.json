@@ -1,0 +1,1 @@
+{ "name": "nx-repo", "private": true, "devDependencies": { "nx": "^20.0.0" } }

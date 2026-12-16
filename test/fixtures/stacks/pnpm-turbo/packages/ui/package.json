@@ -1,0 +1,1 @@
+{ "name": "@repo/ui", "private": true, "scripts": { "dev": "tsc --watch", "build": "tsc" } }

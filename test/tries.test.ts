@@ -23,7 +23,7 @@ const RECIPE = JSON.stringify({
   views: [{ name: 'App', process: 'web' }],
 })
 
-function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: string; heads?: Record<string, string>; ignored?: boolean; managers?: Record<string, string>; tools?: string[]; installExit?: number; refuseLease?: string } = {}) {
+function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: string; heads?: Record<string, string>; ignored?: boolean; managers?: Record<string, string>; tools?: string[]; installExit?: number; refuseLease?: string; extra?: Record<string, string> } = {}) {
   const managers: Record<string, string> = options.managers ?? {}
   const installExit = options.installExit ?? 0
   const files = new Map<string, string>()
@@ -45,6 +45,11 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
     if (options.recipe !== null) files.set(`${dir}/.kehikot/try/recipe.json`, options.recipe ?? RECIPE)
     if (options.packageJson) files.set(`${dir}/package.json`, options.packageJson)
     for (const name of options.tools ?? []) files.set(`${dir}/${name}`, '[tools]')
+    for (const [name, text] of Object.entries(options.extra ?? {})) {
+      files.set(`${dir}/${name}`, text)
+      const parts = name.split('/')
+      for (let at = 1; at < parts.length; at++) folders.set(`${dir}/${parts.slice(0, at).join('/')}`, clock)
+    }
   }
   const system: System = {
     async run(argv, options): Promise<Ran> {
@@ -510,6 +515,60 @@ describe('no recipe', () => {
     expect(await tries.accept(TOP, 'main')).toBeNull()
     expect(computer.files.get(`${TOP}/.kehikot/try/recipe.json`)).toContain('"version": 1')
     expect(tries.state(KEY).phase).toBe('running')
+  })
+
+  test('several apps: the draft asks which, and accepting needs the answer', async () => {
+    const computer = fake({
+      recipe: null,
+      packageJson: JSON.stringify({ workspaces: ['apps/*'], scripts: { dev: 'turbo dev' } }),
+      extra: { 'bun.lock': '', 'apps/web/package.json': JSON.stringify({ name: 'web', scripts: { dev: 'vite' } }), 'apps/api/package.json': JSON.stringify({ name: 'api', scripts: { dev: 'bun run --watch server.ts' } }) },
+    })
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    const draft = tries.state(KEY).draft!
+    expect(draft.question?.choices.map((one) => one.label)).toEqual(['api (apps/api)', 'web (apps/web)'])
+    expect(await tries.accept(TOP, 'main', 'mine')).toStartWith('Answer first:')
+    expect(computer.started).toEqual([])
+    expect(await tries.accept(TOP, 'main', 'mine', 1)).toBeNull()
+    const kept = [...computer.files.entries()].find(([path]) => path.endsWith('.json') && path.includes('/recipes/'))!
+    expect(kept[1]).toContain('cd apps/web && bun run dev -- --host 127.0.0.1 --port \\"$PORT\\" --strictPort')
+    expect(tries.state(KEY).phase).toBe('running')
+  })
+
+  test('an agent’s proposal is shown in place of the draft; it never runs on its own', async () => {
+    const computer = fake({ recipe: null, packageJson: JSON.stringify({ scripts: { dev: 'vite' } }) })
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    const recipe = { version: 1 as const, install: ['bun install'], processes: [{ name: 'app', start: 'bun run dev -- --port "$PORT"', port: 'PORT', env: {}, ready: '/' }], views: [], data: [], cache: [], files: [] }
+    expect(await tries.propose(TOP, recipe, 'The draft froze a stale lockfile')).toContain('in place of the draft')
+    expect(tries.state(KEY).draft?.from).toBe('An agent proposed this: The draft froze a stale lockfile.')
+    expect(tries.state(KEY).phase).toBe('needs-recipe')
+    expect(computer.started).toEqual([])
+    /* Kept: the next try of this repository offers it too. */
+    await tries.try(TOP, 'main', change)
+    expect(tries.state(KEY).draft?.recipe.install).toEqual(['bun install'])
+  })
+
+  test('a failure the lines explain offers its fix; one press writes it where the recipe was read and tries again', async () => {
+    const computer = fake({ recipe: null, installExit: 1 })
+    computer.files.set(`${TOP}/.kehikot/try/recipe.json`, RECIPE)
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    await Bun.sleep(0)
+    const state = tries.state(KEY)
+    expect(state.phase).toBe('failed')
+    expect(state.fixes.map((one) => one.label)).toEqual(['Install without a frozen lockfile'])
+    expect(await tries.fix(TOP, 'main', 0)).toBeNull()
+    expect(JSON.parse(computer.files.get(`${TOP}/.kehikot/try/recipe.json`)!).install).toEqual(['bun install'])
+  })
+
+  test('the branch’s own recipe is not rewritten: no fix offered for it', async () => {
+    const computer = fake({ installExit: 1 })
+    const { tries } = engine(computer)
+    await tries.try(TOP, 'main', change)
+    await Bun.sleep(0)
+    expect(tries.state(KEY).fixes).toEqual([])
+    expect(await tries.fix(TOP, 'main', 0)).toBe('There is no such fix to take.')
   })
 
   test('nothing to draft from: says so', async () => {

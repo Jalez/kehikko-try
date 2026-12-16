@@ -10,8 +10,14 @@ module shows pages.
   (`tryRecipeSchema`, protocol 2.165.0): install lines, processes with the variable each takes its port from, named
   views, the app's own data folders, and `within` for a module seen inside a host. It travels with the branch.
   A branch without one uses the recipe in your own checkout; with neither, Try it drafts one from what the repository
-  says (a Procfile, package.json's `dev` or `start`) and runs it only once you press **Use this recipe**, which writes
-  it to `.kehikot/try/recipe.json` in your checkout for you (or an agent) to commit.
+  says (`engine/detect.ts`): a Procfile; package.json, its workspaces (bun, pnpm, yarn, npm, turbo, nx) and Vite,
+  Next, Remix, Astro, SvelteKit or Tauri; Rails or Rack; Python with uv, poetry or pip and Django, Flask or FastAPI;
+  Go; Rust; Docker Compose; a Makefile or justfile target; `.env.example`. Each server is told the port it was leased.
+  Several apps in one repository: one question, a choice per app. The draft shows what it will run (each install line
+  and each process) and runs only once you press **Use this recipe** (kept for you) or **Write it to the repository**.
+- **A failure proposes its fix.** When a try fails and its lines show why (a variable `.env.example` names, a server
+  on a port of its own or a busy one, nothing installed, a frozen lockfile out of date), the fix is one press: the
+  recipe changed where it was read, then Try again. The branch's own recipe is never rewritten.
 - **Isolation.** Each change gets its own worktree, `<repo>-worktrees.noindex/try-<gh|gl>-<n>`, detached at the
   head the tracker keeps for it (forks too), fetched into `refs/kehikot-try/*` so no branch moves. It never commits or
   pushes, and is apart from any agent's worktree of the same branch. Every process runs on scratch: the protocol's
@@ -26,8 +32,10 @@ module shows pages.
   its kehikko goes.
 - **New commits** say so beside Refresh; nothing restarts on its own.
 - **Notes while testing** go to the change as one comment only when you press Send (your own `gh` or `glab`).
-- **Agents read, never start.** `read_try` on the MCP door says what is tried, its views and a draft recipe. Try, Stop
-  and Refresh are the person's presses; only Open views may be pressed by an agent.
+- **Agents read and propose, never start.** `read_try` on the MCP door says what is tried, its views and a draft
+  recipe (before anything is tried too). `propose_recipe` keeps an agent's recipe as a proposal, shown in place of the
+  draft or as a fix, for the person to take with one press. Try, Stop and Refresh are the person's presses; only Open
+  views may be pressed by an agent.
 
 ## Measured (this Mac, warm package cache)
 

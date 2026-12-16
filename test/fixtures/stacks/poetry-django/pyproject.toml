@@ -1,0 +1,7 @@
+[tool.poetry]
+name = "poetry-django"
+version = "0.1.0"
+
+[tool.poetry.dependencies]
+python = "^3.11"
+Django = "^5.0"

@@ -5,7 +5,8 @@ import { ask, follow } from 'kehikot-module-protocol/client'
 import { Cover, coverFor, useServerStanding } from 'kehikot-module-protocol/client/react'
 
 import { branchTarget, changeOf, keyOf, moved, pickOf, type Change, type Choice } from '../engine/refs.ts'
-import { recipeText } from '../engine/recipe.ts'
+import { recipeText, type Draft } from '../engine/recipe.ts'
+import type { TryRecipe } from 'kehikot-module-protocol'
 import { BUSY, IDLE, changeSaid, lineSaid, stateSaid, type TryState } from '../engine/state.ts'
 import { HeaderFallback, headerFallbackShows } from 'kehikot-module-protocol/client/header-fallback'
 import { Button } from '@/components/ui/button'
@@ -218,7 +219,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
 
             <Offer choice={choice} chosen={chosen} branch={branch} onChoose={setChosen} />
 
-            {state.phase === 'failed' ? <Failed state={state} onFix={() => void act('api/report')} /> : null}
+            {state.phase === 'failed' ? <Failed state={state} onFix={() => void act('api/report')} onTake={(at) => void act('api/fix', { at })} /> : null}
 
             {state.phase === 'running' && state.views.length > 0 ? (
               <section className="flex flex-col gap-1" aria-label="Views">
@@ -233,29 +234,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
               </section>
             ) : null}
 
-            {state.phase === 'needs-recipe' && state.draft && !state.found ? (
-              <section className="flex flex-col gap-2" aria-label="Draft recipe">
-                <p className="text-muted-foreground break-words">{state.draft.from} Check it: nothing runs until you accept it.</p>
-                {state.draft.notes.length > 0 ? (
-                  <ul className="list-disc pl-4 text-xs text-muted-foreground" aria-label="What else the repository says">
-                    {state.draft.notes.map((note) => (
-                      <li key={note} className="break-words">
-                        {note}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                <pre className="max-h-48 overflow-auto rounded border p-2 text-xs">{recipeText(state.draft.recipe)}</pre>
-                <div className="flex flex-wrap gap-2">
-                  <Button size="sm" onClick={() => void act('api/accept', { where: 'mine' })} title="Try it keeps this recipe for you, for this repository; nothing is written to the repository.">
-                    Keep it for me
-                  </Button>
-                  <Button size="sm" variant="outline" onClick={() => void act('api/accept', { where: 'repository' })} title="Written to your checkout to commit: .kehikot/try/recipe.json, or kehikot.try.json where the repository ignores .kehikot/.">
-                    Write it to the repository
-                  </Button>
-                </div>
-              </section>
-            ) : null}
+            {state.phase === 'needs-recipe' && state.draft && !state.found ? <DraftOffer draft={state.draft} onUse={(where, choice) => void act('api/accept', { where, ...(choice === null ? {} : { choice }) })} /> : null}
 
             {state.data && state.phase === 'running' ? <DataFiles state={state} place={place} server={server} onSaid={setSaid} /> : null}
 
@@ -383,7 +362,7 @@ function DataFiles({ state, place, server, onSaid }: { state: TryState; place: P
  * A failed try (Jalez/kehikko#777): the step, its exit code and last lines, and what became of telling the kehikko's
  * agent, which Try it does by itself once per failure. "Fix with agent" tells it again, on the person's press.
  */
-function Failed({ state, onFix }: { state: TryState; onFix(): void }) {
+function Failed({ state, onFix, onTake }: { state: TryState; onFix(): void; onTake(at: number): void }) {
   const failure = state.failure
   const reported = state.reported
   const said =
@@ -408,11 +387,93 @@ function Failed({ state, onFix }: { state: TryState; onFix(): void }) {
           {said}
         </p>
       ) : null}
+      {state.fixes.length > 0 ? (
+        <div className="flex flex-col gap-1" aria-label="Fixes">
+          <p className="text-xs text-muted-foreground">A fix the run points to. A press changes the recipe and tries again:</p>
+          {state.fixes.map((fix, at) => (
+            <div key={fix.label} className="flex min-w-0 flex-wrap items-center gap-2">
+              <Button size="sm" onClick={() => onTake(at)} title={fix.why}>
+                {fix.label}
+              </Button>
+              <span className="text-xs text-muted-foreground break-words">{fix.why}</span>
+            </div>
+          ))}
+        </div>
+      ) : null}
       <div>
         <Button size="sm" variant="outline" onClick={onFix}>
           Fix with agent
         </Button>
       </div>
     </section>
+  )
+}
+
+/**
+ * A draft recipe: one plain question when the repository holds several apps, then what the recipe will run (install,
+ * then each process), then one press to use it. Nothing runs before that press.
+ */
+function DraftOffer({ draft, onUse }: { draft: Draft; onUse(where: 'mine' | 'repository', choice: number | null): void }) {
+  const [picked, setPicked] = useState<number | null>(null)
+  const question = draft.question
+  const key = question ? question.choices.map((one) => one.label).join('\u0000') : ''
+  useEffect(() => setPicked(null), [key])
+  const chosen = question ? (picked === null ? null : (question.choices[picked] ?? null)) : { recipe: draft.recipe, from: draft.from }
+  return (
+    <section className="flex flex-col gap-2" aria-label="Draft recipe">
+      {question ? (
+        <div className="flex flex-col gap-1" role="group" aria-label={question.text}>
+          <p className="break-words">{question.text}</p>
+          <div className="flex flex-wrap gap-2">
+            {question.choices.map((choice, at) => (
+              <Button key={choice.label} size="sm" variant={picked === at ? 'default' : 'outline'} aria-pressed={picked === at} onClick={() => setPicked(at)}>
+                {choice.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+      ) : null}
+      {chosen ? (
+        <>
+          <p className="text-muted-foreground break-words">{chosen.from} Nothing runs until you use it.</p>
+          <Runs recipe={chosen.recipe} />
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => onUse('mine', question ? picked : null)} title="Try it keeps this recipe for you, for this repository, and starts it. Nothing is written to the repository.">
+              Use this recipe
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => onUse('repository', question ? picked : null)} title="Written to your checkout to commit: .kehikot/try/recipe.json, or kehikot.try.json where the repository ignores .kehikot/. Then it starts.">
+              Write it to the repository
+            </Button>
+          </div>
+          <details className="text-xs">
+            <summary className="cursor-pointer text-muted-foreground">The recipe as a file</summary>
+            <pre className="max-h-48 overflow-auto rounded border p-2">{recipeText(chosen.recipe)}</pre>
+          </details>
+        </>
+      ) : null}
+      {draft.notes.length > 0 ? (
+        <ul className="list-disc pl-4 text-xs text-muted-foreground" aria-label="What else the repository says">
+          {draft.notes.map((note) => (
+            <li key={note} className="break-words">
+              {note}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
+  )
+}
+
+/** What a recipe will run, in order: each install line, then each process and its start line. */
+function Runs({ recipe }: { recipe: TryRecipe }) {
+  return (
+    <ol className="flex flex-col gap-0.5 rounded border p-2 font-mono text-xs" aria-label="What it will run">
+      {recipe.install.map((line) => (
+        <li key={`install ${line}`} className="break-words">{`Install: ${line}`}</li>
+      ))}
+      {recipe.processes.map((process) => (
+        <li key={`process ${process.name}`} className="break-words">{`${process.name}: ${process.start}`}</li>
+      ))}
+    </ol>
   )
 }
