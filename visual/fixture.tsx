@@ -9,7 +9,7 @@ import type { Host } from '../src/wire/use-kehikot.ts'
 /*
  * The page `shoot.mjs` photographs: Try it's own `Screen`, as wide as the window, from a made-up host and server —
  * no Kehikot, no network. Query:
- *   ?case=idle        one change picked, nothing tried yet: About shows its description, folded, and files by area.
+ *   ?case=idle        one change picked, nothing tried yet: About shows its description, folded, its commits, and files by area.
  *   ?case=several     two picked, one with a long title: says so and offers both, the long one cut with an ellipsis.
  *   ?case=branch      nothing picked, and the space works on a branch: Try tries it.
  *   ?case=none        nothing picked: offers the open changes the space holds.
@@ -56,6 +56,17 @@ const ONE = {
     ],
     filesClipped: false,
     headSha: 'a'.repeat(40),
+    /* Its commits, newest last: the newest four shown, the rest folded, and more than were read. */
+    commits: [
+      'chore: move the machine directory into machineDirs.ts',
+      'refactor: spell KEHIKOT_* everywhere the host reads its environment',
+      'fix: leave an old ~/.roadmap folder alone on start',
+      'test: setup.ts points every location at a scratch directory',
+      'docs: CLAUDE.md says where data lives, with the old names gone and the compat package named once',
+      'chore: remove the retired ~/.roadmap home and the ROADMAP_* names',
+    ].map((title, i) => ({ sha: (i + 1).toString(16).repeat(40).slice(0, 40), title, author: 'Jalez', at: '2026-12-10T00:00:00Z' })),
+    commitsClipped: false,
+    commitCount: 6,
     readAt: '2026-12-10T00:00:00Z',
   },
 }

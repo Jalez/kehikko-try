@@ -1,11 +1,11 @@
-import type { TrackerFile, TrackerRow } from 'kehikot-module-protocol'
+import type { TrackerCommit, TrackerFile, TrackerRow } from 'kehikot-module-protocol'
 
 import { changeSaid } from './state.ts'
 
 /**
  * What a picked change is about, from the host's tracker reading alone (`tracker.get` with `detail: 'detail'`): its
- * title, its description and the files it touches, grouped by area. Pure. Nothing here runs a process, fetches or
- * reads a worktree; a commit list is not in the protocol's reading, so it is not shown.
+ * title, its description, its commits (protocol 2.187.0) and the files it touches, grouped by area. Pure. Nothing here
+ * runs a process, fetches or reads a worktree.
  */
 
 /** Folders whose children are each a package of a workspace: `packages/ui/…` is the area `packages/ui`. */
@@ -68,6 +68,25 @@ export function foldBody(body: string, lines = 6): { shown: string; more: number
   return { shown: all.slice(0, lines).join('\n'), more: Math.max(0, all.length - lines) }
 }
 
+/** How many of the newest commits are shown before the rest fold away. */
+export const COMMITS_FEW = 4
+
+export interface AboutCommit {
+  sha: string
+  /** The sha as a person reads it: its first seven characters. */
+  short: string
+  /** The first line of its message, as text; may be empty. */
+  title: string
+  author?: string
+  at?: string
+}
+
+/** The newest `COMMITS_FEW`, newest last, unless `whole`; and how many earlier ones are folded away. */
+export function foldCommits(commits: readonly AboutCommit[], whole: boolean): { shown: AboutCommit[]; earlier: number } {
+  if (whole || commits.length <= COMMITS_FEW) return { shown: [...commits], earlier: 0 }
+  return { shown: commits.slice(-COMMITS_FEW), earlier: commits.length - COMMITS_FEW }
+}
+
 export interface About {
   /** The change's ref, as the selection spells it: where a press points (`location.change`). */
   ref: string
@@ -86,6 +105,12 @@ export interface About {
   bodyClipped: boolean
   filesClipped: boolean
   stat: Diffstat
+  /** Its commits, oldest first; null when the reading carried none (an older host), which is not "no commits". */
+  commits: AboutCommit[] | null
+  /** How many commits the tracker has beyond `commits`: a count, `'some'` when it was clipped and not counted, else 0. */
+  commitsBeyond: number | 'some'
+  /** How many commits it has in all, by the tracker's count, else as many as were read. */
+  commitTotal: number
 }
 
 export function aboutOf(row: TrackerRow | null | undefined): About | null {
@@ -94,6 +119,13 @@ export function aboutOf(row: TrackerRow | null | undefined): About | null {
   const head = (detail as { headSha?: string | null } | undefined)?.headSha ?? undefined
   const filesIn: Record<string, string[]> = {}
   for (const file of detail?.files ?? []) (filesIn[areaOf(file.path)] ??= []).push(file.path)
+  const said = detail as { commits?: TrackerCommit[]; commitsClipped?: boolean; commitCount?: number } | undefined
+  const commits = said?.commits
+    ? said.commits.map((c) => ({ sha: c.sha, short: c.sha.slice(0, 7), title: c.title, ...(c.author ? { author: c.author } : {}), ...(c.at ? { at: c.at } : {}) }))
+    : null
+  const read = commits?.length ?? 0
+  const counted = typeof said?.commitCount === 'number' ? Math.max(said.commitCount, read) : null
+  const commitsBeyond: number | 'some' = counted !== null && counted > read ? counted - read : said?.commitsClipped ? 'some' : 0
   return {
     ref: row.ref,
     change: { tracker: row.tracker, host: row.host, repo: row.repo, number: row.number },
@@ -106,5 +138,8 @@ export function aboutOf(row: TrackerRow | null | undefined): About | null {
     bodyClipped: detail?.bodyClipped ?? false,
     filesClipped: detail?.filesClipped ?? false,
     stat: diffstatOf(detail?.files ?? []),
+    commits,
+    commitsBeyond,
+    commitTotal: counted ?? read,
   }
 }
