@@ -5,6 +5,7 @@ import { ask, follow } from 'kehikot-module-protocol/client'
 import { Cover, coverFor, useServerStanding } from 'kehikot-module-protocol/client/react'
 
 import { branchTarget, changeOf, keyOf, moved, pickOf, type Change, type Choice } from '../engine/refs.ts'
+import { aboutOf, foldBody, type About } from '../engine/about.ts'
 import { recipeText, type Draft } from '../engine/recipe.ts'
 import type { TryRecipe } from 'kehikot-module-protocol'
 import { BUSY, IDLE, changeSaid, lineSaid, stateSaid, type TryState } from '../engine/state.ts'
@@ -80,6 +81,33 @@ function useChoice(host: Host): { choice: Choice; rows: readonly TrackerRow[] } 
   return { choice, rows: [...rows, ...held] }
 }
 
+/**
+ * The change shown in About, with its detail (`detail: 'detail'`, one ref): read when the change or the tracker
+ * reading moves (`trackerAt`), never on a timer. A detail the host has not read yet comes back without it and a read
+ * is started; `trackerAt` moves when it lands.
+ */
+function useAbout(host: Host, change: Change | null): About | null {
+  const [row, setRow] = useState<TrackerRow | null>(null)
+  const { request, trackerAt, projectPath } = host
+  const ref = change && !change.local ? change.ref : null
+  useEffect(() => {
+    if (!projectPath || !ref) return setRow(null)
+    let current = true
+    void (async () => {
+      try {
+        const answer = trackerReadingResult.safeParse(await request('tracker.get', { refs: [ref], detail: 'detail' }))
+        if (current) setRow(answer.success ? (answer.data.rows.find((one) => one.ref === ref) ?? null) : null)
+      } catch {
+        if (current) setRow(null)
+      }
+    })()
+    return () => {
+      current = false
+    }
+  }, [request, ref, trackerAt, projectPath])
+  return useMemo(() => (row && ref && row.ref === ref ? aboutOf(row) : null), [row, ref])
+}
+
 export function App() {
   const pressRef = useRef<(item: string, value: unknown, pass?: string) => string | void>(() => undefined)
   /* `pass`: the host's proof that the person pressed with their own click (protocol 2.170.0); handed on with a Try. */
@@ -112,6 +140,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
   /* Nothing picked, and the space works on a branch (2.166.0): that branch, unless the person chose a change it holds. */
   const branch = useMemo(() => (choice.kind === 'none' && host.spaceBranch ? branchTarget(host.spaceBranch, host.spaceName) : null), [choice.kind, host.spaceBranch, host.spaceName])
   const target: Change | null = choice.kind === 'one' ? choice.change : (chosen ?? branch)
+  const about = useAbout(host, target ?? state.change ?? null)
   const noTarget =
     choice.kind === 'several' ? 'Several pull or merge requests are picked: choose one below.' : 'Pick one pull or merge request on the kehikko first.'
 
@@ -219,6 +248,8 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
 
             <Offer choice={choice} chosen={chosen} branch={branch} onChoose={setChosen} />
 
+            {about ? <AboutPanel about={about} /> : null}
+
             {state.phase === 'failed' ? <Failed state={state} onFix={() => void act('api/report')} onTake={(at) => void act('api/fix', { at })} /> : null}
 
             {state.phase === 'running' && state.views.length > 0 ? (
@@ -274,6 +305,70 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
         )}
       </main>
     </div>
+  )
+}
+
+/** How many lines of a description show before "Show more". */
+const BODY_LINES = 6
+
+const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
+
+/**
+ * What the change is about: its title, its description as text (line breaks kept, folded after a few lines; never
+ * markup or a link) and the files it touches by area. All from the tracker reading; nothing runs.
+ */
+function AboutPanel({ about }: { about: About }) {
+  const [whole, setWhole] = useState(false)
+  useEffect(() => setWhole(false), [about.title])
+  const fold = foldBody(about.body, whole ? Number.MAX_SAFE_INTEGER : BODY_LINES)
+  const more = foldBody(about.body, BODY_LINES).more
+  const { stat } = about
+  const lines = (area: { additions: number; deletions: number; counted: boolean }) => `+${area.additions}${area.counted ? '' : '?'} −${area.deletions}${area.counted ? '' : '?'}`
+  return (
+    <section className="flex min-w-0 flex-col gap-2 rounded border p-2" aria-label="About" data-about>
+      <h2 className="font-medium break-words">{about.title}</h2>
+      {!about.read ? (
+        <p className="text-xs text-muted-foreground">Reading the description and files…</p>
+      ) : (
+        <>
+          {fold.shown ? (
+            <div className="flex flex-col gap-1">
+              <p className="whitespace-pre-wrap break-words text-xs" data-about-body>
+                {fold.shown}
+                {about.bodyClipped && (whole || more === 0) ? '\n…' : ''}
+              </p>
+              {more > 0 ? (
+                <div>
+                  <Button size="sm" variant="ghost" className="h-6 px-1 text-xs" onClick={() => setWhole(!whole)}>
+                    {whole ? 'Show less' : `Show ${plural(more, 'more line')}`}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">No description.</p>
+          )}
+          {stat.files > 0 ? (
+            <div className="flex flex-col gap-0.5 text-xs" aria-label="Files by area">
+              <p className="text-muted-foreground">
+                {plural(stat.files, 'file')}
+                {about.filesClipped ? ' or more' : ''}, {lines(stat)}
+              </p>
+              <ul className="flex flex-col">
+                {stat.areas.map((area) => (
+                  <li key={area.name} className="flex min-w-0 items-baseline gap-2" data-area title={`${area.name}: ${plural(area.files, 'file')}, ${lines(area)}`}>
+                    <span className="min-w-0 flex-1 truncate font-mono">{area.name}</span>
+                    <span className="shrink-0 tabular-nums text-muted-foreground">{area.files}</span>
+                    <span className="shrink-0 tabular-nums text-green-700 dark:text-green-400">+{area.additions}</span>
+                    <span className="shrink-0 tabular-nums text-red-700 dark:text-red-400">−{area.deletions}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </>
+      )}
+    </section>
   )
 }
 
