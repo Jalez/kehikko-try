@@ -5,6 +5,7 @@ import { KEHIKKO_KEY, PRESS_PASS, manifestSchema, serviceDescriptor, type Manife
 
 import { DECLARED, ID, VERSION } from './manifest.ts'
 import { changeSchema, proposalSchema, readTry, TRY_TOOLS, type Tool } from './server/door.ts'
+import { readHunks, type HunkChange } from './server/hunks.ts'
 import { realSystem, type System } from './server/system.ts'
 import { Tries, type QueueLines } from './server/tries.ts'
 
@@ -17,6 +18,20 @@ import { Tries, type QueueLines } from './server/tries.ts'
  *   page's ticket. No agent reaches them: the MCP door only reads.
  * - When the last page of a kehikko goes (its stream closes), what runs for it is stopped.
  */
+
+/** A change as the page names it for its hunks: only what finds its worktree and its base. */
+function hunkChangeOf(value: unknown): HunkChange | null {
+  if (!value || typeof value !== 'object') return null
+  const one = value as Record<string, unknown>
+  const text = (key: string) => (typeof one[key] === 'string' && (one[key] as string).length <= 255 ? (one[key] as string) : undefined)
+  if (one.tracker !== 'github' && one.tracker !== 'gitlab') return null
+  const number = one.number
+  if (typeof number !== 'number' || !Number.isInteger(number) || number < 1) return null
+  const host = text('host')
+  const repo = text('repo')
+  if (!host || !repo) return null
+  return { tracker: one.tracker, host, repo, number, headSha: text('headSha'), baseBranch: text('baseBranch') }
+}
 
 export const TICKET = mintTicket()
 export const BUILD = establishBuild({ version: VERSION, dir: import.meta.dirname })
@@ -167,7 +182,7 @@ export async function answer(
     return ok({ ok: true, state: tries.state(Tries.key(place.project, place.kehikko)) })
   }
 
-  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report'].includes(path)) {
+  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report', '/api/hunks'].includes(path)) {
     const refused = refuseTicket(ticket, TICKET)
     if (refused) return refused
     if (!body) return bad('That was not a request.')
@@ -182,6 +197,12 @@ export async function answer(
       const personPass = typeof body.personPass === 'string' && PRESS_PASS.test(body.personPass) ? body.personPass : null
       void tries.try(place.project, place.kehikko, change.data, personPass)
       return ok({ ok: true })
+    }
+    /* Where the change's hunks are, from its warm worktree when it is at the change's head; never fetched for this. */
+    if (path === '/api/hunks') {
+      const change = hunkChangeOf(body.change)
+      if (!change) return bad('Say which pull or merge request.')
+      return ok({ ok: true, ...(await readHunks(system, place.project, change)) })
     }
     if (path === '/api/stop') {
       tries.stop(key, 'Stopped. Its worktree is kept warm, so Try again is quick.')

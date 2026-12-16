@@ -12,12 +12,14 @@ is how THIS repository is built, and the rules a change here keeps.
 | `doors.ts` | Every door but the page: `/healthz`, `/mcp`, `/api/*`, and the `/api/events` stream. The stream's close is "the last page of this kehikko went", which stops its run. |
 | `engine/refs.ts` | Which change to try from the pick (`pickOf`: one, several, none), its worktree name, the ref its head is fetched from, which remote is its repository, and whether it moved. Pure. |
 | `engine/about.ts` | What the picked change is about, from the tracker reading's `detail` only: title, description folded (`foldBody`), files grouped by area (`areaOf`, `diffstatOf`). Pure; nothing runs for it. |
+| `engine/locations.ts` | Where a press in About goes: a file or a hunk as a code location (`location.set`), a hunk header said as "lines c–d", `git diff --unified=0` read into hunks, and the line said after the host answers. Pure. |
 | `engine/recipe.ts` | Reading `.kehikot/try/recipe.json` (the protocol's `tryRecipeSchema`), the order processes start in (`planOf`, `within.*` first) and each one's env, and the views' addresses. Pure. |
 | `engine/detect.ts` | The draft for any stack: `gather` reads a bounded list of root files and each workspace package one level deep (through what it is handed), `detect` makes the draft, or one question with a choice per app. Pure. Fixtures per stack in `test/fixtures/stacks/`, one row each in `test/stacks.test.ts`. |
 | `engine/fixes.ts` | A failed run's fixes, each the recipe with one change, read from its failure lines. Pure. |
 | `engine/state.ts` | `TryState`, `WARM_MOST` (2), `warmAfter`, and every word said about a try. Pure. |
 | `server/tries.ts` | The engine: one try per kehikko, warm worktrees per repository, installs, leases, readiness. |
 | `server/system.ts` | The one file that touches the computer. Tests replace it. |
+| `server/hunks.ts` | A change's hunks, read from its warm worktree ONLY when that is at the change's head (`/api/hunks`). Never fetches, checks out or installs for it. |
 | `server/door.ts` | `read_try`, which reads, and `propose_recipe`, which keeps an agent's recipe as a proposal the person takes. |
 | `src/header.ts`, `src/app.tsx` | The header (Try, Stop, Refresh, Open views) and the page. `Screen` renders from a plain `Host` and `Server`. |
 | `visual/` | CI shots at 380, 280 and 200 px, light and dark. |

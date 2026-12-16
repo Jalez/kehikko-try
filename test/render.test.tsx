@@ -11,7 +11,8 @@ const row = (ref: string, number: number, kind = 'change') => ({
   ref, tracker: 'github', host: 'github.com', repo: 'Jalez/app', number, kind, state: 'open', title: `Change ${number}`, url: '', labels: [], assignees: [], links: [], readAt: '2026-12-10T00:00:00Z',
 })
 
-function makeHost(selection: string[], rows: unknown[], held: unknown[] = [], spaceBranch: string | null = null) {
+function makeHost(selection: string[], rows: unknown[], held: unknown[] = [], spaceBranch: string | null = null, locateAnswer: unknown = { outcome: 'taken', why: '' }) {
+  const located: unknown[] = []
   const headers: unknown[][] = []
   const opened: string[] = []
   const calls: { method: string; params: unknown }[] = []
@@ -27,20 +28,23 @@ function makeHost(selection: string[], rows: unknown[], held: unknown[] = [], sp
     spaceName: 'Auth',
     header: (items: unknown[]) => void headers.push(items),
     request: async (method: string, params: unknown) => (calls.push({ method, params }), { rows: (params as { refs?: unknown }).refs ? rows : held, sources: [], at: '2026-12-10T00:00:00Z' }),
+    locate: async (location: unknown) => (located.push(location), locateAnswer),
     openAddress: async (url: string, options?: { slot?: string }) => (opened.push(options?.slot ? `${options.slot} ${url}` : url), { outcome: 'shown', why: '' }),
   } as unknown as Host
-  return { host, headers, opened, calls }
+  return { host, headers, opened, calls, located }
 }
 
-function makeServer() {
+function makeServer(hunks: Record<string, unknown[]> | null = null) {
+  const asked: Record<string, unknown>[] = []
   let heard: (state: TryState) => void = () => {}
   const posted: { path: string; body: Record<string, unknown> }[] = []
   const server: Server = {
     follow: (_place, listener) => ((heard = listener), () => {}),
     post: async (path, body) => (posted.push({ path, body }), null),
+    hunks: async (_place, change) => (asked.push(change), hunks as never),
     file: async (_place, name) => (posted.push({ path: 'api/file', body: { name } }), { text: 'admin / s3cret', path: '/s/home/.app/admin.txt' }),
   }
-  return { server, posted, say: (state: TryState) => act(() => heard(state)) }
+  return { server, posted, asked, say: (state: TryState) => act(() => heard(state)) }
 }
 
 const settle = () => act(async () => { await Bun.sleep(5) })
@@ -289,6 +293,62 @@ describe('the About panel', () => {
     page.rerender(<Screen host={{ ...host, trackerAt: '2026-12-10T00:01:00Z' }} server={server} />)
     await settle()
     expect(calls.filter((one) => (one.params as { detail?: string }).detail === 'detail').length).toBe(before + 1)
+  })
+
+  const HEAD = 'a'.repeat(40)
+  const withHead = (files: unknown[]) => ({ ...detailed('Why.', files), baseBranch: 'main', detail: { ...detailed('Why.', files).detail, headSha: HEAD } })
+
+  test('each file is a press to its line 1 at the head, when no hunks are known', async () => {
+    const { host, located } = makeHost(['gh#7'], [withHead([{ path: 'src/a.ts', additions: 3, deletions: 1 }, { path: 'README.md' }])])
+    const { server, asked } = makeServer(null)
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    expect(asked).toContainEqual({ tracker: 'github', host: 'github.com', repo: 'Jalez/app', number: 7, headSha: HEAD, baseBranch: 'main' })
+    const about = page.container.querySelector('[data-about]')!
+    expect([...about.querySelectorAll('[data-file]')].map((one) => one.getAttribute('data-file'))).toEqual(['src/a.ts', 'README.md'])
+    expect(about.querySelector('[data-hunk]')).toBeNull()
+    fireEvent.click(page.getByText('a.ts'))
+    await settle()
+    expect(located).toEqual([{ change: 'gh#7', path: 'src/a.ts', line: 1, side: 'new', commit: HEAD }])
+    expect(about.querySelector('[data-located]')!.textContent).toBe('Showing src/a.ts.')
+  })
+
+  test('with hunks from the warm worktree: each is a press to its lines, and the file goes to its first', async () => {
+    const { host, located } = makeHost(['gh#7'], [withHead([{ path: 'src/a.ts', additions: 6, deletions: 3 }])])
+    const { server } = makeServer({ 'src/a.ts': [{ oldStart: 10, oldLines: 3, newStart: 12, newLines: 5 }, { oldStart: 40, oldLines: 1, newStart: 44, newLines: 0 }] })
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    const about = page.container.querySelector('[data-about]')!
+    expect([...about.querySelectorAll('[data-hunk]')].map((one) => one.textContent)).toEqual(['lines 12–16', 'removed 40'])
+    fireEvent.click(page.getByText('lines 12–16'))
+    await settle()
+    fireEvent.click(page.getByText('removed 40'))
+    await settle()
+    fireEvent.click(page.getByText('a.ts'))
+    await settle()
+    expect(located).toEqual([
+      { change: 'gh#7', path: 'src/a.ts', line: 12, endLine: 16, side: 'new', commit: HEAD },
+      { change: 'gh#7', path: 'src/a.ts', line: 40, side: 'old' },
+      { change: 'gh#7', path: 'src/a.ts', line: 12, side: 'new', commit: HEAD },
+    ])
+  })
+
+  test('the host\'s answer is said in one line, as text', async () => {
+    for (const [answer, said] of [
+      [{ outcome: 'not-selected', why: '' }, 'Pick this pull or merge request on the kehikko first, then press again.'],
+      [{ outcome: 'declined', why: '<b>No</b> module reads code here.' }, 'Not shown: <b>No</b> module reads code here.'],
+      [null, 'Not shown: this host cannot go to a line of a change.'],
+    ] as const) {
+      const { host } = makeHost(['gh#7'], [withHead([{ path: 'src/a.ts' }])], [], null, answer)
+      const page = render(<Screen host={host} server={makeServer().server} />)
+      await settle()
+      fireEvent.click(page.getByText('a.ts'))
+      await settle()
+      const line = page.container.querySelector('[data-located]')!
+      expect(line.textContent).toBe(said)
+      expect(line.querySelector('b')).toBeNull()
+      cleanup()
+    }
   })
 
   test('nothing picked: no About panel', async () => {

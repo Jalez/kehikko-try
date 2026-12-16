@@ -73,4 +73,9 @@ describe('aboutOf', () => {
     expect(about).toMatchObject({ read: true, body: 'Why.\nHow.', bodyClipped: true, filesClipped: true })
     expect(about.stat.areas.map((area) => area.name)).toEqual(['src'])
   })
+  test('what a press needs: the ref, the head and base it was read at, and each area\'s files in order', () => {
+    const about = aboutOf({ ...(row({ headSha: 'a'.repeat(40), files: [{ path: 'src/b.ts' }, { path: 'README.md' }, { path: 'src/a.ts' }] }) as object), baseBranch: 'main' } as never)!
+    expect(about).toMatchObject({ ref: 'gh#7', change: { tracker: 'github', host: 'github.com', repo: 'Jalez/app', number: 7 }, head: 'a'.repeat(40), base: 'main' })
+    expect(about.filesIn).toEqual({ src: ['src/b.ts', 'src/a.ts'], 'top level': ['README.md'] })
+  })
 })

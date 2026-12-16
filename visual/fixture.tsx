@@ -32,6 +32,7 @@ const row = (number: number, title: string) => ({
 })
 const ONE = {
   ...row(91, 'Remove the retired ~/.roadmap home and the ROADMAP_* names'),
+  baseBranch: 'main',
   /* The detail About shows: a description that folds after six lines, and files in several areas. */
   detail: {
     body: [
@@ -54,8 +55,18 @@ const ONE = {
       { path: 'CLAUDE.md', additions: 2, deletions: 6 },
     ],
     filesClipped: false,
+    headSha: 'a'.repeat(40),
     readAt: '2026-12-10T00:00:00Z',
   },
+}
+/* The hunks a warm worktree at the head gives: each a press, beside its file. */
+const HUNKS = {
+  'server/machineDirs.ts': [
+    { oldStart: 12, oldLines: 30, newStart: 12, newLines: 4 },
+    { oldStart: 88, oldLines: 18, newStart: 60, newLines: 8 },
+    { oldStart: 140, oldLines: 1, newStart: 0, newLines: 0 },
+  ],
+  'packages/kehikot-module-protocol-compat/src/environment-names.ts': [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 30 }],
 }
 const TWO = row(90, 'Switching project no longer silences the other projects, and the Inbox keeps every project’s dots while you are away')
 const change = ONE as unknown as NonNullable<TryState['change']>
@@ -153,10 +164,12 @@ const host = {
   header: () => {},
   request: async (_method: string, params: { refs?: string[] }) => ({ rows: params.refs ? [ONE, TWO].filter((one) => params.refs!.includes(one.ref)) : [ONE, TWO], sources: [], at: '2026-12-10T00:00:00Z' }),
   openAddress: async () => ({ outcome: 'shown', why: '' }),
+  locate: async () => ({ outcome: 'taken', why: '' }),
 } as unknown as Host
 const server: Server = {
   follow: (_place, heard) => (heard(STATES[which] ?? IDLE), () => {}),
   post: async () => null,
+  hunks: async () => HUNKS,
   file: async () => ({ text: 'admin@example.test / first-run-password', path: '/tmp/kehikot-try/…/scratch/home/.app/admin.txt' }),
 }
 

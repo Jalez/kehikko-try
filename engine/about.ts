@@ -69,6 +69,16 @@ export function foldBody(body: string, lines = 6): { shown: string; more: number
 }
 
 export interface About {
+  /** The change's ref, as the selection spells it: where a press points (`location.change`). */
+  ref: string
+  /** What finds its worktree: the tracker, host, repository and number. */
+  change: { tracker: 'github' | 'gitlab'; host: string; repo: string; number: number }
+  /** The head commit the detail was read at, when it carried one. */
+  head?: string
+  /** The branch it would merge into, when the tracker said. */
+  base?: string
+  /** Each area's files, in the tracker's order: each one a press to its place. */
+  filesIn: Record<string, string[]>
   title: string
   /** Whether the reading holds this change's detail yet; until it does, there is no body or files to show. */
   read: boolean
@@ -81,7 +91,15 @@ export interface About {
 export function aboutOf(row: TrackerRow | null | undefined): About | null {
   if (!row || row.kind !== 'change') return null
   const detail = row.detail
+  const head = (detail as { headSha?: string | null } | undefined)?.headSha ?? undefined
+  const filesIn: Record<string, string[]> = {}
+  for (const file of detail?.files ?? []) (filesIn[areaOf(file.path)] ??= []).push(file.path)
   return {
+    ref: row.ref,
+    change: { tracker: row.tracker, host: row.host, repo: row.repo, number: row.number },
+    ...(head ? { head } : {}),
+    ...(row.baseBranch ? { base: row.baseBranch } : {}),
+    filesIn,
     title: changeSaid(row),
     read: Boolean(detail),
     body: detail?.body ?? '',
