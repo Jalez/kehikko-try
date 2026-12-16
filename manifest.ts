@@ -55,8 +55,10 @@ export const DECLARED: Manifest = manifestSchema.parse({
      * - services:read — `services.find` → `work.queue` from the server: the queue's lease and install lines.
      * - agents:message — `messages.tell` to the kehikko's place from the server, once per failed try, and on the person's
      *   "Fix with agent": the failure told to the kehikko's agent (Jalez/kehikko#777). It only tells.
+     * - location:set — `location.set` on the person's press of a file or hunk in About: the modules that read code
+     *   (Source, Review) go to that line of the change. Try it draws no file or diff of its own.
      */
-    uses: ['trackers:read', 'address:open', 'services:read', 'agents:message'],
+    uses: ['trackers:read', 'address:open', 'services:read', 'agents:message', 'location:set'],
     storage: true,
     prompt: false,
   },

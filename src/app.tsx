@@ -5,7 +5,8 @@ import { ask, follow } from 'kehikot-module-protocol/client'
 import { Cover, coverFor, useServerStanding } from 'kehikot-module-protocol/client/react'
 
 import { branchTarget, changeOf, keyOf, moved, pickOf, type Change, type Choice } from '../engine/refs.ts'
-import { aboutOf, foldBody, type About } from '../engine/about.ts'
+import { TOP_LEVEL, aboutOf, foldBody, type About } from '../engine/about.ts'
+import { fileLocation, hunkLocation, hunkSaid, locateSaid, type Hunk, type LocateAnswer } from '../engine/locations.ts'
 import { recipeText, type Draft } from '../engine/recipe.ts'
 import type { TryRecipe } from 'kehikot-module-protocol'
 import { BUSY, IDLE, changeSaid, lineSaid, stateSaid, type TryState } from '../engine/state.ts'
@@ -28,6 +29,8 @@ export interface Server {
   post(path: string, body: Record<string, unknown>): Promise<string | null>
   /** A file the recipe names, on the person's press: its text and where it is, or why not. */
   file(place: Place, name: string): Promise<{ text: string; path: string } | string>
+  /** The change's hunks per file, from its warm worktree when that is at its head; null when they are not known. */
+  hunks(place: Place, change: Record<string, unknown>): Promise<Record<string, Hunk[]> | null>
 }
 
 type Place = { project: string; kehikko: string | null }
@@ -46,6 +49,11 @@ export const realServer: Server = {
     const asked = await ask<{ text?: unknown; path?: unknown }>('api/file', { body: { ...place, name } })
     if (!asked.ok) return asked.error
     return { text: String(asked.body?.text ?? ''), path: String(asked.body?.path ?? '') }
+  },
+  async hunks(place, change) {
+    const asked = await ask<{ hunks?: unknown }>('api/hunks', { body: { ...place, change } })
+    const hunks = asked.ok ? asked.body?.hunks : null
+    return hunks && typeof hunks === 'object' ? (hunks as Record<string, Hunk[]>) : null
   },
 }
 
@@ -248,7 +256,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
 
             <Offer choice={choice} chosen={chosen} branch={branch} onChoose={setChosen} />
 
-            {about ? <AboutPanel about={about} /> : null}
+            {about ? <AboutPanel about={about} host={host} server={server} place={place} warm={`${state.sha ?? ''} ${state.warm.join(' ')}`} /> : null}
 
             {state.phase === 'failed' ? <Failed state={state} onFix={() => void act('api/report')} onTake={(at) => void act('api/fix', { at })} /> : null}
 
@@ -317,9 +325,46 @@ const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? '
  * What the change is about: its title, its description as text (line breaks kept, folded after a few lines; never
  * markup or a link) and the files it touches by area. All from the tracker reading; nothing runs.
  */
-function AboutPanel({ about }: { about: About }) {
+/**
+ * The change's hunks, when its warm worktree is at its head: asked when the change or its head shows, and again when
+ * the warm worktrees move (`warm`), never on a timer. Null until then, and a file press goes to its line 1.
+ */
+function useHunks(server: Server, place: Place | null, about: About, warm: string): Record<string, Hunk[]> | null {
+  const [hunks, setHunks] = useState<{ key: string; hunks: Record<string, Hunk[]> | null } | null>(null)
+  const { ref, head, base, change } = about
+  const key = `${ref} ${head ?? ''} ${base ?? ''}`
+  useEffect(() => {
+    if (!place || !head || !base) return setHunks(null)
+    let current = true
+    void server.hunks(place, { ...change, headSha: head, baseBranch: base }).then(
+      (found) => current && setHunks({ key, hunks: found }),
+      () => current && setHunks({ key, hunks: null }),
+    )
+    return () => {
+      current = false
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` names the change, its head and base
+  }, [server, place, key, warm])
+  return hunks && hunks.key === key ? hunks.hunks : null
+}
+
+function AboutPanel({ about, host, server, place, warm }: { about: About; host: Host; server: Server; place: Place | null; warm: string }) {
   const [whole, setWhole] = useState(false)
+  const [said, setSaid] = useState<string | null>(null)
   useEffect(() => setWhole(false), [about.title])
+  useEffect(() => setSaid(null), [about.ref])
+  const hunks = useHunks(server, place, about, warm)
+  const go = async (path: string, hunk: Hunk | null) => {
+    const location = hunk ? hunkLocation(about.ref, path, hunk, about.head) : fileLocation(about.ref, path, hunks?.[path] ?? [], about.head)
+    if (!location) return setSaid(`${path} cannot be pointed at.`)
+    let answer: LocateAnswer = null
+    try {
+      answer = ((await host.locate?.(location)) ?? null) as LocateAnswer
+    } catch {
+      answer = null
+    }
+    setSaid(locateSaid(answer, path, hunk ? hunkSaid(hunk) : null))
+  }
   const fold = foldBody(about.body, whole ? Number.MAX_SAFE_INTEGER : BODY_LINES)
   const more = foldBody(about.body, BODY_LINES).more
   const { stat } = about
@@ -354,16 +399,37 @@ function AboutPanel({ about }: { about: About }) {
                 {plural(stat.files, 'file')}
                 {about.filesClipped ? ' or more' : ''}, {lines(stat)}
               </p>
-              <ul className="flex flex-col">
+              <ul className="flex flex-col gap-0.5">
                 {stat.areas.map((area) => (
-                  <li key={area.name} className="flex min-w-0 items-baseline gap-2" data-area title={`${area.name}: ${plural(area.files, 'file')}, ${lines(area)}`}>
-                    <span className="min-w-0 flex-1 truncate font-mono">{area.name}</span>
-                    <span className="shrink-0 tabular-nums text-muted-foreground">{area.files}</span>
-                    <span className="shrink-0 tabular-nums text-green-700 dark:text-green-400">+{area.additions}</span>
-                    <span className="shrink-0 tabular-nums text-red-700 dark:text-red-400">−{area.deletions}</span>
+                  <li key={area.name} className="flex min-w-0 flex-col">
+                    <div className="flex min-w-0 items-baseline gap-2" data-area title={`${area.name}: ${plural(area.files, 'file')}, ${lines(area)}`}>
+                      <span className="min-w-0 flex-1 truncate font-mono">{area.name}</span>
+                      <span className="shrink-0 tabular-nums text-muted-foreground">{area.files}</span>
+                      <span className="shrink-0 tabular-nums text-green-700 dark:text-green-400">+{area.additions}</span>
+                      <span className="shrink-0 tabular-nums text-red-700 dark:text-red-400">−{area.deletions}</span>
+                    </div>
+                    <ul className="flex min-w-0 flex-col pl-2">
+                      {(about.filesIn[area.name] ?? []).map((path) => (
+                        <li key={path} className="flex min-w-0 flex-wrap items-baseline gap-x-1" data-file={path}>
+                          <button type="button" className="min-w-0 max-w-full truncate text-left font-mono underline-offset-2 hover:underline" title={`Go to ${path}`} onClick={() => void go(path, null)}>
+                            {area.name === TOP_LEVEL ? path : path.slice(area.name.length + 1)}
+                          </button>
+                          {(hunks?.[path] ?? []).map((hunk) => (
+                            <button key={`${hunk.oldStart} ${hunk.newStart}`} type="button" className="shrink-0 tabular-nums text-muted-foreground underline-offset-2 hover:underline" title={`Go to ${path}, ${hunkSaid(hunk)}`} data-hunk onClick={() => void go(path, hunk)}>
+                              {hunkSaid(hunk)}
+                            </button>
+                          ))}
+                        </li>
+                      ))}
+                    </ul>
                   </li>
                 ))}
               </ul>
+              {said ? (
+                <p className="break-words text-muted-foreground" role="status" data-located>
+                  {said}
+                </p>
+              ) : null}
             </div>
           ) : null}
         </>

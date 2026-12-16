@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import { DECLARED, ID } from '../manifest.ts'
-import { answer, useTries } from '../doors.ts'
+import { TICKET, answer, useTries } from '../doors.ts'
 import { Tries } from '../server/tries.ts'
 import type { System } from '../server/system.ts'
 
@@ -10,7 +10,7 @@ const quiet = { run: async () => ({ code: 0, out: '', err: '' }), now: () => 0, 
 describe('the manifest', () => {
   test('asks only for what it calls; follows the selection and the tracker', () => {
     expect(DECLARED.id).toBe(ID)
-    expect(DECLARED.declares?.uses).toEqual(['trackers:read', 'address:open', 'services:read', 'agents:message'])
+    expect(DECLARED.declares?.uses).toEqual(['trackers:read', 'address:open', 'services:read', 'agents:message', 'location:set'])
     expect(DECLARED.reacts).toEqual(['selection', 'tracker'])
   })
 })
@@ -33,10 +33,17 @@ describe('the doors', () => {
   })
 
   test('every write needs the page’s ticket', async () => {
-    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report']) {
+    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report', '/api/hunks']) {
       const reply = await answer('POST', path, new URLSearchParams(), { project: '/p/app' }, null)
       expect(reply!.status).toBe(403)
     }
+  })
+
+  test('the page asks a change\'s hunks with its ticket; a change it cannot name is refused', async () => {
+    const asked = (change: unknown) => answer('POST', '/api/hunks', new URLSearchParams(), { project: '/p/app', kehikko: 'main', change }, TICKET)
+    expect((await asked({ tracker: 'github', number: 'x' }))!.status).toBe(400)
+    const reply = await asked({ tracker: 'github', host: 'github.com', repo: 'Jalez/app', number: 7, headSha: 'a'.repeat(40), baseBranch: 'main' })
+    expect(reply).toEqual({ status: 200, body: { ok: true, hunks: null } })
   })
 
   test('state needs an absolute project', async () => {

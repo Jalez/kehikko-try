@@ -10,7 +10,7 @@ import { ID } from '../../manifest.ts'
  * stands, the picks, the space, the kehikko's key, when the tracker reading moved, and the host's acts Try it uses.
  */
 export interface Host extends Partial<Pick<ProtocolHost, 'drawsHeader' | 'headerPressed'>>,
-    Pick<ProtocolHost, 'where' | 'projectPath' | 'theme' | 'header' | 'request' | 'openAddress'> {
+    Pick<ProtocolHost, 'where' | 'projectPath' | 'theme' | 'header' | 'request' | 'openAddress' | 'locate'> {
   selection: readonly string[]
   /** The space the canvas stands in, by its path of ids; `[]` at Root. */
   space: string[]
@@ -33,9 +33,9 @@ export function useKehikot(events: HostEvents = {}): Host {
   const kehikko = host.kehikko?.key ?? null
   const spaceBranch = host.context?.space?.branch ?? null
   const spaceName = path?.at(-1)?.name ?? ''
-  const { where, projectPath, theme, header, request, openAddress, selection } = host
+  const { where, projectPath, theme, header, request, openAddress, locate, selection } = host
   return useMemo(
-    () => ({ where, projectPath, theme, header, request, openAddress, selection, space, kehikko, trackerAt, spaceBranch, spaceName }),
-    [where, projectPath, theme, header, request, openAddress, selection, space, kehikko, trackerAt, spaceBranch, spaceName],
+    () => ({ where, projectPath, theme, header, request, openAddress, locate, selection, space, kehikko, trackerAt, spaceBranch, spaceName }),
+    [where, projectPath, theme, header, request, openAddress, locate, selection, space, kehikko, trackerAt, spaceBranch, spaceName],
   )
 }
