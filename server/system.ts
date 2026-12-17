@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, watch as fsWatch, writeFileSync, writeSync, type FSWatcher } from 'node:fs'
+import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, watch as fsWatch, writeFileSync, writeSync, type FSWatcher } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 
 import { free } from 'kehikot-module-protocol/serve'
 
@@ -39,6 +39,8 @@ export interface System {
   read(path: string): string | null
   write(path: string, text: string): void
   exists(path: string): boolean
+  /** Where the link at `path` leads when that is outside the folder `root`, there or not. Null when it stays inside, or is no link. */
+  leadsOut(path: string, root: string): string | null
   folder(path: string): void
   remove(path: string): void
   /**
@@ -126,6 +128,20 @@ export function realSystem(): System {
       writeFileSync(path, text)
     },
     exists: (path) => existsSync(path),
+    leadsOut(path, root) {
+      let to: string
+      try {
+        to = resolve(realpathSync(dirname(path)), readlinkSync(path))
+      } catch {
+        return null
+      }
+      try {
+        to = realpathSync(to)
+      } catch {
+        /* nothing is there: where it says */
+      }
+      return to.startsWith(realpathSync(root) + sep) ? null : to
+    },
     folder(path) {
       mkdirSync(path, { recursive: true })
     },

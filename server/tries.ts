@@ -747,6 +747,19 @@ export class Tries {
     return { mise: await where('mise'), asdf: await where('asdf') }
   }
 
+  /**
+   * Refuse a change that brings `node_modules` (the root's or a package's) as a link out of its checkout: bun and pnpm install
+   * through such a link, and `npm ci` empties what it points at, which may be the person's own checkout.
+   */
+  async #ownPackages(dir: string): Promise<void> {
+    const listed = await this.#git(['ls-files', '-s', '-z', '--', ':(glob)**/node_modules'], dir, 'Could not read the files of the change')
+    const links = listed.split('\0').flatMap((line) => /^120000 [^\t]*\t(.*)$/s.exec(line)?.[1] ?? [])
+    for (const path of links) {
+      const to = this.options.system.leadsOut(join(dir, path), dir)
+      if (to) throw new Error(`Nothing was installed: ${path} is a link to ${to}, outside this try, and an install would change what is there. Remove that link from the branch.`)
+    }
+  }
+
   async #install(
     key: string,
     run: Run,
@@ -762,6 +775,7 @@ export class Tries {
     const { system } = this.options
     const stamp = join(home, 'installed')
     if (system.read(stamp)?.trim() === sha) return
+    await this.#ownPackages(dir)
     const warmth = system.exists(join(dir, 'node_modules')) ? 'warm' : 'cold'
     for (const [at, line] of recipe.install.entries()) {
       if (!this.#live(key, run)) return
