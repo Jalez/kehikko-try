@@ -1,10 +1,7 @@
 # The text of a pull request is public. This fails one whose title, description, commit messages or added lines have a
-# path that names a person's home or another project's folder on their computer (dev/public-text.ts, by shape, never by
-# a list of names). It runs again when the description is edited. It runs AFTER the text is public, and a project's bare
-# name, with no path, passes it.
-#
-# The text is anybody's: the script reads it from the event file, and it is never put into a run line. The log is
-# public too, so it says where a path is and never repeats it.
+# path that names a person's home or another project's folder on their computer, also when only the description is
+# edited. The shared workflow finds it by shape, never by a list of names, and says where it is without repeating it.
+# It runs AFTER the text is public, and a project's bare name, with no path, passes it.
 name: public-text
 
 on:
@@ -14,21 +11,9 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: public-text-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
   public-text:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-
-      - name: No path of somebody's computer
-        run: bun dev/public-text.ts
+    uses: Jalez/kehikko-desktop/.github/workflows/public-text.yml@main
+    with:
+      # A path that is found fails, and so does a text that could not be read.
+      fail: true
