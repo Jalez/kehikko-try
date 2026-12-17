@@ -122,6 +122,7 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
     read: (path) => files.get(path) ?? null,
     write: (path, text) => void files.set(path, text),
     exists: (path) => files.has(path) || folders.has(path),
+    leadsOut: () => null,
     folder: (path) => void (folders.has(path) || folders.set(path, clock)),
     remove: (path) => {
       files.delete(path)

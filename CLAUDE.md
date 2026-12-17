@@ -45,6 +45,10 @@ is how THIS repository is built, and the rules a change here keeps.
   of our own. Its keeper records an answer as the person's on this server's word, so `/api/checklist/answer`, behind the
   page's ticket, is the only way to it: never an MCP tool. Read when the change is shown and when `context.content` says
   its keeper moved.
+- **An install is the worktree's own.** Never taken from another worktree, Try's own included: measured on 2026-12-17,
+  a `cp -c` of a finished `node_modules` plus the frozen install is slower than the frozen install alone (Kehikot 1.96 s
+  against 0.15 s; a 62,000-file pnpm app 11.7 s against 3.7 s). Never put through a `node_modules` link out of the
+  worktree either: a change that brings one is refused (`#ownPackages`).
 - **The queue by service.** Lease and install lines come from `services.find` → `work.queue`. Never name the Queue,
   its CLI or its flags.
 - **A pick fetches, never starts.** For a pick alone: no install, process, lease, recipe or git hook, no worktree made
