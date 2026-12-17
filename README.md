@@ -30,6 +30,9 @@ module shows pages.
 - **Cheap.** At most two tried changes are kept warm per repository; the oldest is removed (worktree, packages,
   scratch) when a third is tried. Nothing runs on a timer: a run stops on Stop, on a switch, and when the last page of
   its kehikko goes.
+- **Fetched when you pick.** In a repository you have tried before, picking a change fetches its head, and moves the
+  worktree it already has to it when nothing uses it and nothing in it changed. Its hunks show without a Try. Git only:
+  nothing is installed or started, no git hook runs, and no worktree is made or removed until you press Try.
 - **New commits** say so beside Refresh; nothing restarts on its own.
 - **Look first.** Pictures in the change's description and comments, a preview a service deployed for it (Vercel, Netlify,
   Cloudflare and the like) and the CI runs that took pictures are offered before Try. They come from the tracker reading the
@@ -49,6 +52,16 @@ module shows pages.
 |---|---|---|
 | Kehikot itself (#749) | 3.4 s (fetch 0.5, checkout 0.2, install 1.1, two processes 1.6) | worktree 16.5 MB; node_modules 247 MB by `du` but APFS clones, ~0–20 MB on disk; scratch 6 MB |
 | Map inside Kehikot@main (#25) | 8.5 s, of which 4.1 s the first blobless clone of Kehikot | Map worktree 0.9 MB, Kehikot clone 29 MB (9.8 MB of it `.git`), each node_modules ~16–18 MB on disk; scratch 6 MB |
+
+Fetching a picked change ahead (`dev/measure-ahead.ts`, through the engine, medians of 5 rounds on clones, 17 December 2026):
+
+| | change tried before, new commits: without → with | change never tried: without → with | one pick |
+|---|---|---|---|
+| Kehikot itself (#517, 30 files) | 2.43 → 1.71 s | 2.53 → 1.98 s | 0.6 s of git, 46 KiB |
+| Try it (#18, 11 files) | 1.83 → 1.09 s | 1.98 → 1.31 s | 0.8 s of git, 17 KiB |
+
+All of the gain is the fetch, 0.5–0.7 s here: moving the worktree takes 0.02 s at the press, and the install and the
+start are still the press's. A slower network or a bigger change gains more.
 
 ## Working on it
 

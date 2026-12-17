@@ -17,6 +17,7 @@ import { Tries, type QueueLines } from './server/tries.ts'
  * - `GET /api/state` and the stream `/api/events`: one kehikko's try, as `TryState`.
  * - `POST /api/try`, `/api/stop`, `/api/accept`, `/api/seen`, `/api/checklist/answer`: the person's presses, each with
  *   the page's ticket. No agent reaches them: the MCP door only reads.
+ * - `POST /api/pick`: what is picked, which only gets its head fetched (`server/ahead.ts`).
  * - When the last page of a kehikko goes (its stream closes), what runs for it is stopped.
  */
 
@@ -69,7 +70,7 @@ export async function reportTo(project: string, kehikko: string, text: string): 
   return said.outcome === 'sent' ? { sent: true, why: '' } : { sent: false, why: said.why || 'Kehikot did not send it.' }
 }
 
-let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell, report: reportTo })
+let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell, report: reportTo, said: (line) => console.log(`${new Date().toISOString()} ${line}`) })
 let system: System = tries.options.system
 let wire: ChecklistWire = WIRE
 
@@ -162,6 +163,7 @@ export const stream: Stream = (method, path, query, emit) => {
       set.delete(emit)
       if (set.size === 0) {
         watchers.delete(key)
+        tries.pick(place.project, place.kehikko, null)
         tries.stop(key, 'Stopped when the kehikko closed. Its worktree is kept warm, so Try again is quick.')
       }
     },
@@ -189,7 +191,7 @@ export async function answer(
     return ok({ ok: true, state: tries.state(Tries.key(place.project, place.kehikko)) })
   }
 
-  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/file', '/api/folder', '/api/report', '/api/hunks', '/api/checklist', '/api/checklist/answer'].includes(path)) {
+  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/file', '/api/folder', '/api/report', '/api/hunks', '/api/pick', '/api/checklist', '/api/checklist/answer'].includes(path)) {
     const refused = refuseTicket(ticket, TICKET)
     if (refused) return refused
     if (!body) return bad('That was not a request.')
@@ -210,6 +212,13 @@ export async function answer(
       const change = hunkChangeOf(body.change)
       if (!change) return bad('Say which pull or merge request.')
       return ok({ ok: true, ...(await readHunks(system, place.project, change)) })
+    }
+    /* What is picked now, or nothing: its head is fetched ahead of a Try, in a repository tried before. Nothing is started. */
+    if (path === '/api/pick') {
+      const change = body.change === null ? null : changeSchema.safeParse(body.change)
+      if (change && (!change.success || !/^[0-9a-f]{40,64}$/.test(change.data.headSha ?? ''))) return bad('Say which pull or merge request is picked, and its head commit.')
+      tries.pick(place.project, place.kehikko, change?.data ?? null)
+      return ok({ ok: true })
     }
     if (path === '/api/stop') {
       tries.stop(key, 'Stopped. Its worktree is kept warm, so Try again is quick.')
