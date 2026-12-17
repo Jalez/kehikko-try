@@ -28,10 +28,10 @@ const FRESH_MS = 60_000
  * Git as a pick may run it: no hooks (a folder that holds none), no file-system monitor started, no clean-up after a
  * fetch. Try's own checkout runs its hooks at the press, as before.
  */
-const QUIET = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false'] as const
+export const QUIET = ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'core.fsmonitor=false', '-c', 'gc.auto=0', '-c', 'maintenance.auto=false'] as const
 
 /** And nothing it runs may ask the person for a password: they only picked something. */
-const UNASKED = { GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: 'true', SSH_ASKPASS_REQUIRE: 'never', GCM_INTERACTIVE: 'never' }
+export const UNASKED = { GIT_TERMINAL_PROMPT: '0', GIT_ASKPASS: 'true', SSH_ASKPASS_REQUIRE: 'never', GCM_INTERACTIVE: 'never' }
 
 /** One at a time for each name: a worktree's folder, or a ref being fetched. */
 export class Turns {
@@ -72,6 +72,8 @@ export interface AheadOptions {
   turns: Turns
   /** Whether a run uses this worktree, or is starting in it. */
   using(slug: string): boolean
+  /** A change's worktree was moved to this commit; said while nothing else is done in it. */
+  moved(dir: string, change: Change, sha: string): Promise<void>
   /** The head of a kehikko's pick arrived. */
   arrived(key: string): void
   /** A line for the module's log. */
@@ -176,17 +178,17 @@ export class Ahead {
       this.#fresh.set(ref, { sha, at: system.now(), change })
       return { sha, fetched: true }
     })
-    const moved = this.#wanted.get(key) === job.wish && (await this.#move(top, join(shelf, slugOf(change)), slugOf(change), got.sha))
+    const moved = this.#wanted.get(key) === job.wish && (await this.#move(top, join(shelf, slugOf(change)), change, got.sha))
     if (!got.fetched && !moved) return
     this.#fetched.set(key, `${slugOf(change).replace(/^try-/, '')} ${got.sha}`)
     this.options.arrived(key)
   }
 
   /** Move the change's own worktree to its head, when it is Try it's to move. */
-  async #move(top: string, dir: string, slug: string, sha: string): Promise<boolean> {
+  async #move(top: string, dir: string, change: Change, sha: string): Promise<boolean> {
     const { system, turns, using } = this.options
     return turns.take(dir, async () => {
-      if (using(slug) || !system.exists(join(dir, '.git'))) return false
+      if (using(slugOf(change)) || !system.exists(join(dir, '.git'))) return false
       const status = (await this.#git(dir, ['status', '--porcelain=v2', '--branch'])).split('\n')
       /* At the head already, on a branch, or with files changed or added. */
       if (status.includes(`# branch.oid ${sha}`) || !status.includes('# branch.head (detached)') || status.some((line) => !line.startsWith('#'))) return false
@@ -196,6 +198,7 @@ export class Ahead {
       const last = await this.#git(dir, ['reflog', '-1', '--format=%gs', 'HEAD'])
       if (last !== '' && !last.startsWith('checkout:')) return false
       await this.#git(dir, ['checkout', '--quiet', '--detach', sha])
+      await this.options.moved(dir, change, sha)
       return true
     })
   }

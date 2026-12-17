@@ -123,6 +123,7 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
     write: (path, text) => void files.set(path, text),
     exists: (path) => files.has(path) || folders.has(path),
     leadsOut: () => null,
+    real: (path) => path,
     folder: (path) => void (folders.has(path) || folders.set(path, clock)),
     remove: (path) => {
       files.delete(path)

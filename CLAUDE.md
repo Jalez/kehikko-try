@@ -21,12 +21,14 @@ is how THIS repository is built, and the rules a change here keeps.
 | `server/tries.ts` | The engine: one try per kehikko, warm worktrees per repository, installs, leases, readiness. |
 | `server/system.ts` | The one file that touches the computer. Tests replace it. |
 | `server/ahead.ts` | A pick's head, here before Try is pressed (`/api/pick`): git only, hooks off, in a repository tried before. One at a time, once the pick settles; a Try joins it. |
+| `server/settled.ts`, `engine/settled.ts` | A tried change that is merged or closed: its worktree, scratch and ref removed, or why they are kept. Asked when the page says the host's reading moved (`/api/reread`), with one `tracker.get` for the changes Try it has a recorded worktree of. |
 | `server/hunks.ts` | A change's hunks, read ONLY when its head is here: in its warm worktree, or the commit last fetched for it (`/api/hunks`). Never fetches, checks out or installs for it. |
 | `engine/evidence.ts`, `src/look.tsx` | What there is to look at before Try, from the same `detail` as About: pictures in its text, a deployed preview (known hosts, from checks and automated accounts' comments only), CI runs whose jobs take pictures. Pure, and its panel. A picture is fetched (`tracker.image`) and an address opened (`address.open`) only on the person's press. |
 | `engine/shots.ts`, `src/shots.tsx`, `src/thumbs.tsx` | CI's pictures (protocol 2.191.0): the first press lists what a run kept, with sizes (`tracker.shots`); the second downloads one, at most the size shown (`tracker.shotsOpen`); its pictures come six at a time (`tracker.shot`). Always two presses, whatever the size. The host judges the run, downloads and unpacks; `thumbs.tsx` draws every picture here. |
 | `server/checklist.ts`, `engine/checklist.ts`, `src/checklist.tsx` | The person's standing checklist for the change shown, through `checklist.holder`'s `forRef` (protocol 2.190.0): read, answered, its words, and its panel. Nothing of it is kept here. |
 | `server/door.ts` | `read_try`, which reads, and `propose_recipe`, which keeps an agent's recipe as a proposal the person takes. |
 | `src/header.ts`, `src/app.tsx` | The header (Try, Stop, Refresh, Open views) and the page. `Screen` renders from a plain `Host` and `Server`. |
+| `test/computer.ts` | A real git in scratch repositories, for the tests that need one. |
 | `visual/` | CI shots at 380, 280 and 200 px, light and dark. |
 
 ## The rules
@@ -55,6 +57,10 @@ is how THIS repository is built, and the rules a change here keeps.
   or removed, and no worktree moved that a run uses, that is dirty, or that Try it did not put where it is. Git operations
   that change a worktree or fetch a change go through `Turns`, so a Try and a pick never race. `installed` stays the
   commit that was installed: Try decides from it whether to install.
+- **Remove only what is Try it's own.** Everything `server/settled.ts` removes is judged at that moment by Try it's record
+  (written into the worktree's own git folder when Try it made it) AND by git, never by a name or a path alone, and
+  never with `--force`. A change, a file, a commit, a branch or a lock of the person's keeps it. Only a definite merged
+  or closed counts. Whatever uses a worktree holds it (`#hold` in `tries.ts`); a new use needs the same.
 - **Nothing on a timer.** A run stops on Stop, a switch, or its kehikko closing. The only waits are bounded ones while
   a process starts, and one short one for a pick to settle. The page's seconds counter is for the eye only.
 - **This repository is public.** No path of a person's home, no name or folder of their other projects, in a pull

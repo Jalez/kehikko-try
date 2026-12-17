@@ -1,4 +1,4 @@
-import type { Change } from './refs.ts'
+import { keyOf, type Change } from './refs.ts'
 import type { Draft, OpenView } from './recipe.ts'
 import type { Fix } from './fixes.ts'
 import type { PlannedStep, Step } from './progress.ts'
@@ -62,9 +62,11 @@ export interface TryState {
   fixes: Fix[]
   /** The last head fetched ahead of a Try for this kehikko's pick (`server/ahead.ts`): `gh-7 <commit>`. Its hunks can be read. */
   fetched: string | null
+  /** What became of a tried change's worktree once it was merged or closed, in a line, by the change's `keyOf` (`server/settled.ts`). */
+  gone: Record<string, string>
 }
 
-export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null, failure: null, recipe: null, reported: null, takes: null, fixes: [], fetched: null }
+export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null, failure: null, recipe: null, reported: null, takes: null, fixes: [], fetched: null, gone: {} }
 
 /** The warm list after `key` was tried: it first, at most `most`; and what fell off, to remove. */
 export function warmAfter(list: readonly string[], key: string, most: number = WARM_MOST): { list: string[]; dropped: string[] } {
@@ -129,7 +131,7 @@ export function lineSaid(state: TryState): string {
         ? `${what} has new commits since you tried it. Press Refresh to try them; nothing restarts on its own.`
         : `${what} is running on scratch data. Open a view from the header.`
     case 'stopped':
-      return state.why ?? `${what} is stopped. Its worktree is kept warm, so Try again is quick.`
+      return (state.change && state.gone[keyOf(state.change)]) ?? state.why ?? `${what} is stopped. Its worktree is kept warm, so Try again is quick.`
     case 'failed':
       return state.why ?? `${what} could not be started.`
     case 'needs-recipe':

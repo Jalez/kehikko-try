@@ -33,7 +33,7 @@ describe('the doors', () => {
   })
 
   test('every write needs the page’s ticket', async () => {
-    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/checklist', '/api/checklist/answer', '/api/file', '/api/folder', '/api/report', '/api/hunks', '/api/pick']) {
+    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/checklist', '/api/checklist/answer', '/api/file', '/api/folder', '/api/report', '/api/hunks', '/api/pick', '/api/reread']) {
       const reply = await answer('POST', path, new URLSearchParams(), { project: '/p/app' }, null)
       expect(reply!.status).toBe(403)
     }
@@ -58,6 +58,17 @@ describe('the doors', () => {
     expect((await pick({ ...seven, headSha: '--upload-pack=x' }))!.status).toBe(400)
     expect((await pick(seven))!.status).toBe(400)
     expect(said).toEqual(['a'.repeat(40), null])
+    useTries(new Tries({ system: quiet, queue: async () => null }))
+  })
+
+  test('the page says the tracker reading moved, and nothing of what it says: the server asks the host', async () => {
+    const said: unknown[][] = []
+    const tries = new Tries({ system: quiet, queue: async () => null })
+    tries.reread = (...args: unknown[]) => void said.push(args)
+    useTries(tries)
+    const reply = await answer('POST', '/api/reread', new URLSearchParams(), { project: '/p/app', kehikko: 'main', rows: [{ ref: 'gh#7', state: 'merged' }] }, TICKET)
+    expect(reply!.status).toBe(200)
+    expect(said).toEqual([['/p/app']])
     useTries(new Tries({ system: quiet, queue: async () => null }))
   })
 

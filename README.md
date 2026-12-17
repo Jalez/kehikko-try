@@ -33,6 +33,10 @@ module shows pages.
 - **Fetched when you pick.** In a repository you have tried before, picking a change fetches its head, and moves the
   worktree it already has to it when nothing uses it and nothing in it changed. Its hunks show without a Try. Git only:
   nothing is installed or started, no git hook runs, and no worktree is made or removed until you press Try.
+- **Merged or closed.** When Kehikot's tracker reading says a change you tried is merged or closed, its worktree,
+  scratch and fetched ref are removed, once nothing uses them. Kept, with why in one line: a worktree with changed or
+  added files, commits of your own, a branch or a lock. Only worktrees Try it recorded making are looked at, so those
+  made before 0.9.0 stay until newer tries push them out. Files git ignores (an `.env` you added) go with the worktree.
 - **New commits** say so beside Refresh; nothing restarts on its own.
 - **Look first.** Pictures in the change's description and comments, a preview a service deployed for it (Vercel, Netlify,
   Cloudflare and the like) and the CI runs that took pictures are offered before Try. They come from the tracker reading the
