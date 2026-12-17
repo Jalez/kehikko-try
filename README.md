@@ -31,7 +31,9 @@ module shows pages.
   scratch) when a third is tried. Nothing runs on a timer: a run stops on Stop, on a switch, and when the last page of
   its kehikko goes.
 - **New commits** say so beside Refresh; nothing restarts on its own.
-- **Notes while testing** go to the change as one comment only when you press Send (your own `gh` or `glab`).
+- **Your checklist beside the change.** The standing checklist you chose for pull or merge requests, from the module that keeps
+  your checklists. Press working, passed, failed or not applicable on a line, with a short note if you like; press again to take
+  it back. The answers are kept by that module, as yours. Try it keeps nothing of it. With none chosen, one line says how.
 - **Agents read and propose, never start.** `read_try` on the MCP door says what is tried, its views and a draft
   recipe (before anything is tried too). `propose_recipe` keeps an agent's recipe as a proposal, shown in place of the
   draft or as a fix, for the person to take with one press. Try, Stop and Refresh are the person's presses; only Open

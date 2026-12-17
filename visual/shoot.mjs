@@ -28,7 +28,7 @@ async function answer(route) {
 
 const SIZES = [380, 280, 200]
 const THEMES = ['light', 'dark']
-const CASES = ['idle', 'several', 'none', 'branch', 'installing', 'first', 'running', 'concerned', 'moved', 'draft', 'question', 'found', 'failed']
+const CASES = ['idle', 'several', 'none', 'branch', 'installing', 'first', 'running', 'concerned', 'moved', 'draft', 'question', 'found', 'failed', 'checklist', 'no-list']
 
 const browser = await chromium.launch()
 const wrong = []
@@ -63,6 +63,16 @@ try {
           if (reasons.length === 0 || reasons.some((fits) => !fits)) wrong.push(`${name} ${theme} ${width}: a view's reason is missing or wider than the page`)
           await page.locator('[aria-label="Views"]').scrollIntoViewIfNeeded()
         }
+        /* The checklist: a note open on a line with no answer yet, nothing cut, and the panel is what is shown. */
+        if (name === 'checklist') {
+          await page.locator('[data-line="f"] [aria-label="Note"]').click()
+          const over = await page.evaluate(() => [...document.querySelectorAll('[data-checklist], [data-checklist] *')].some((one) => one.tagName !== 'INPUT' && one.getBoundingClientRect().right > window.innerWidth))
+          if (over) wrong.push(`${name} ${theme} ${width}: part of the checklist is past the edge`)
+          const panel = page.locator('[data-checklist]')
+          await page.setViewportSize({ width, height: Math.ceil((await panel.boundingBox()).height) + 40 })
+          await panel.scrollIntoViewIfNeeded()
+        }
+        if (name === 'no-list') await page.locator('[data-checklist]').scrollIntoViewIfNeeded()
         for (const error of errors) wrong.push(`${name} ${theme} ${width}: ${error}`)
         await page.screenshot({ path: join(shots, `${name}-${theme}-${width}.png`) })
         await context.close()

@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import '../src/index.css'
 
 import { IDLE, type TryState } from '../engine/state.ts'
+import type { ChecklistSaid } from '../engine/checklist.ts'
 import { Screen, type Server } from '../src/app.tsx'
 import type { Host } from '../src/wire/use-kehikot.ts'
 
@@ -15,13 +16,15 @@ import type { Host } from '../src/wire/use-kehikot.ts'
  *   ?case=none        nothing picked: offers the open changes the space holds.
  *   ?case=installing  installing, with the bottle, a bar and a guess from this repository's history, and the log.
  *   ?case=first       the first try of a repository: no history, so the step count.
- *   ?case=running     running on three views, with notes and what it printed.
+ *   ?case=running     running on three views, with what it printed.
  *   ?case=moved       running, and the head moved: New commits.
  *   ?case=concerned   running, with only the views the change touches open, each with the file that touches it.
  *   ?case=draft       no recipe: the guess to accept, with what else the repository says.
  *   ?case=question    no recipe, several apps: the one question, a choice per app.
  *   ?case=found       a recipe written after the press: press Try again.
  *   ?case=failed      a process stopped on its own, with the fix its lines point to.
+ *   ?case=checklist   the person's standing checklist beside the change: every state, a long line, a note being written.
+ *   ?case=no-list     no standing checklist chosen: one line with how to make one.
  *   ?theme=dark       the `dark` class on <html>.
  */
 const params = new URLSearchParams(location.search)
@@ -185,6 +188,7 @@ const host = {
   space: [],
   kehikko: 'main',
   trackerAt: null,
+  content: [],
   spaceBranch: which === 'branch' ? 'space/try-it-slots' : null,
   spaceName: 'Try it',
   header: () => {},
@@ -192,7 +196,28 @@ const host = {
   openAddress: async () => ({ outcome: 'shown', why: '' }),
   locate: async () => ({ outcome: 'taken', why: '' }),
 } as unknown as Host
+/* The person's standing checklist, as the module that keeps it answers: every state, who said it, and notes. */
+const LIST: ChecklistSaid = {
+  source: 'kehikot.checklist',
+  standing: {
+    id: 'prs',
+    name: 'What every pull request owes',
+    items: [
+      { id: 'a', text: 'Tests cover the change, and one of them failed before it', state: 'passed', byPerson: false, by: 'Claude', note: 'test/setup.ts, red first' },
+      { id: 'b', text: 'It looks right at every width', state: 'failed', byPerson: true, by: 'pressed in Try it', note: 'the header wraps at 280 px' },
+      { id: 'c', text: 'Data written by an older version still opens', state: 'working', byPerson: false, by: 'Claude' },
+      { id: 'd', text: 'Documentation says what changed', state: 'na', byPerson: true, by: 'pressed in Try it' },
+      { id: 'e', text: 'Screenshots attached', state: 'blocked', byPerson: false, by: 'Claude', note: 'no browser on this machine' },
+      { id: 'f', text: 'packages/kehikot-module-protocol-compat/src/environment-names.ts is the only place an old name is spelled', state: null, byPerson: false },
+    ],
+  },
+  why: '',
+}
+const NO_LIST: ChecklistSaid = { source: 'kehikot.checklist', standing: null, why: 'No checklist is chosen for pull requests. Pick a checklist for pull requests in the header’s Checklist menu. You can write one there too.' }
+const said = which === 'checklist' ? LIST : NO_LIST
 const server: Server = {
+  checklist: async () => said,
+  answerLine: async () => said,
   follow: (_place, heard) => (heard(STATES[which] ?? IDLE), () => {}),
   post: async () => null,
   hunks: async () => HUNKS,

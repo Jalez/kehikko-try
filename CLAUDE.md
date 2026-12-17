@@ -21,6 +21,7 @@ is how THIS repository is built, and the rules a change here keeps.
 | `server/tries.ts` | The engine: one try per kehikko, warm worktrees per repository, installs, leases, readiness. |
 | `server/system.ts` | The one file that touches the computer. Tests replace it. |
 | `server/hunks.ts` | A change's hunks, read from its warm worktree ONLY when that is at the change's head (`/api/hunks`). Never fetches, checks out or installs for it. |
+| `server/checklist.ts`, `engine/checklist.ts`, `src/checklist.tsx` | The person's standing checklist for the change shown, through `checklist.holder`'s `forRef` (protocol 2.190.0): read, answered, its words, and its panel. Nothing of it is kept here. |
 | `server/door.ts` | `read_try`, which reads, and `propose_recipe`, which keeps an agent's recipe as a proposal the person takes. |
 | `src/header.ts`, `src/app.tsx` | The header (Try, Stop, Refresh, Open views) and the page. `Screen` renders from a plain `Host` and `Server`. |
 | `visual/` | CI shots at 380, 280 and 200 px, light and dark. |
@@ -37,6 +38,10 @@ is how THIS repository is built, and the rules a change here keeps.
   into `refs/kehikot-try/*` with `--no-write-fetch-head`.
 - **Scratch for every process.** `scratchEnv` from the protocol, never a list of our own. Installs run with the
   person's environment (the package cache), never on scratch.
+- **The checklist is another module's record.** Found by `services.find` → `checklist.holder`, never by name; never a list
+  of our own. Its keeper records an answer as the person's on this server's word, so `/api/checklist/answer`, behind the
+  page's ticket, is the only way to it: never an MCP tool. Read when the change is shown and when `context.content` says
+  its keeper moved.
 - **The queue by service.** Lease and install lines come from `services.find` → `work.queue`. Never name the Queue,
   its CLI or its flags.
 - **Nothing on a timer.** A run stops on Stop, a switch, or its kehikko closing. The only waits are bounded ones while
