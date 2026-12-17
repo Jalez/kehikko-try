@@ -206,7 +206,7 @@ describe('a try', () => {
     expect(computer.ran.filter((one) => one.argv.join(' ').includes('worktree add')).length).toBe(1)
   })
 
-  test('a switch stops what ran; two are kept warm and the oldest is removed', async () => {
+  test('a switch stops what ran, and forces no worktree away (what is kept: limit.test.ts)', async () => {
     const computer = fake()
     const { tries } = engine(computer)
     await tries.try(TOP, 'main', change)
@@ -214,9 +214,8 @@ describe('a try', () => {
     await tries.try(TOP, 'main', { ...change, ref: 'gh#8', number: 8 })
     expect(await Promise.race([first[0]!.child.exited, Promise.resolve('running')])).toBeNull()
     await tries.try(TOP, 'main', { ...change, ref: 'gh#9', number: 9 })
-    const removed = computer.ran.filter((one) => one.argv.join(' ').includes('worktree remove')).map((one) => one.argv.at(-1))
-    expect(removed).toEqual([`${TOP}-worktrees.noindex/try-gh-7`])
-    expect(tries.state(KEY).warm).toEqual(['try-gh-9', 'try-gh-8'])
+    await tries.settled()
+    expect(computer.ran.some((one) => one.argv.join(' ').includes('worktree remove'))).toBe(false)
   })
 
   test('Stop stops every process and keeps the worktree', async () => {
@@ -267,6 +266,7 @@ describe('the space’s own branch (protocol 2.166.0)', () => {
     const computer = fake()
     const { tries } = engine(computer)
     await tries.try(TOP, 'main', branchTarget('space/auth', 'Auth'))
+    await tries.settled()
     const state = tries.state(KEY)
     expect(state.phase).toBe('running')
     expect(state.sha).toBe('d'.repeat(40))

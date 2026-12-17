@@ -124,6 +124,11 @@ export function computer() {
       return one
     },
     overlapped: () => overlapped,
+    /** Wait until something is so, at most two seconds. */
+    until: async (so: () => boolean) => {
+      for (let tries = 0; tries < 200 && !so(); tries++) await Bun.sleep(10)
+      if (!so()) throw new Error('it never came')
+    },
     /** Forget what ran so far. */
     clear: () => (ran.splice(0), started.splice(0), void 0),
   }

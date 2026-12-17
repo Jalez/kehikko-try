@@ -1,13 +1,16 @@
 import { isAbsolute, join } from 'node:path'
 
 import { TRIED_FOLDER, keptRefOf, slugOf, type Change } from '../engine/refs.ts'
-import { endedIn, goneSaid, keptSaid, type Ended } from '../engine/settled.ts'
+import { endedIn, goneSaid, keptSaid, overSaid, pushedSaid, unrecordedSaid, type Ended } from '../engine/settled.ts'
 import { QUIET, UNASKED, type Turns } from './ahead.ts'
 import { folderKey, type System } from './system.ts'
 
 /**
- * A tried change the tracker says is merged or closed: its worktree, its scratch and the ref its head was fetched into
- * go. When: the host's reading moved (the page says so), or the last thing that used the worktree ended. No timer.
+ * Every removal of a tried worktree, with its scratch and the ref its head was fetched into. Two things ask for one:
+ *
+ * - The tracker says its change is merged or closed: when the host's reading moved (the page says so), or when the
+ *   last thing that used the worktree ended. No timer.
+ * - Another change was tried, and more than `WARM_MOST` are there: the oldest that may go.
  *
  * What may be removed is Try it's own, by all of these, read again at the moment of removal:
  *
@@ -19,7 +22,7 @@ import { folderKey, type System } from './system.ts'
  * Git removes it, never forced. Whatever is not certain is left where it is.
  */
 
-type Tried = Pick<Change, 'tracker' | 'host' | 'repo' | 'number' | 'ref' | 'title'>
+type Tried = Pick<Change, 'tracker' | 'host' | 'repo' | 'number' | 'ref' | 'title' | 'local'>
 
 /** Try it's record of a worktree it made: where, for which change, and the commit it last put it at. */
 interface Own {
@@ -68,24 +71,27 @@ export class Settled {
   #waiting = new Map<string, Waiting>()
   #line: Promise<void> = Promise.resolve()
   #closed = false
+  /** Folders named like Try it's that it has no record of, each said once. */
+  #unrecorded = new Set<string>()
 
   constructor(private readonly options: SettledOptions) {}
 
   /** Try it made this worktree for a change, at this commit. A record that cannot be written keeps the worktree for good. */
   async made(dir: string, change: Change, sha: string): Promise<void> {
-    if (!change.local) await this.#write(dir, change, sha, true)
+    await this.#write(dir, change, sha, true)
   }
 
   /** Try it moved a worktree to this commit. One it did not make gets no record. */
   async moved(dir: string, change: Change, sha: string): Promise<void> {
-    if (!change.local) await this.#write(dir, change, sha, false)
+    await this.#write(dir, change, sha, false)
   }
 
   /** The host's tracker reading moved: what it says of every change Try it has a worktree of, read once. */
   reread(project: string): void {
     this.#next(async () => {
       const top = (await this.#git(project, ['rev-parse', '--show-toplevel'])).out.trim()
-      const owned = isAbsolute(top) ? await this.#owned(top) : []
+      /* A space's own branch is no change: the tracker has nothing to say of it. */
+      const owned = isAbsolute(top) ? (await this.#owned(top)).filter((own) => !own.change.local) : []
       if (owned.length === 0) return
       const reading = await this.options.reading(project, owned.map((own) => own.change.ref)).catch(() => null)
       for (const own of owned) {
@@ -118,43 +124,85 @@ export class Settled {
   #next(work: () => Promise<void>): void {
     this.#line = this.#line.then(async () => {
       if (this.#closed) return
-      await work().catch((error: unknown) => this.options.said(`Looking for merged changes to clean up did not work: ${error instanceof Error ? error.message : String(error)}`))
+      await work().catch((error: unknown) => this.options.said(`Looking for worktrees to remove did not work: ${error instanceof Error ? error.message : String(error)}`))
     })
   }
 
   async #sweep(): Promise<void> {
-    const { turns } = this.options
-    for (const [dir, one] of [...this.#waiting]) {
-      /* Alone with its ref and in its worktree, in the order a Try and a pick take them: a Try pressed from here on waits at its fetch. */
-      await turns.take(`${one.top}\u0000${keptRefOf(one.own.change)}`, () => turns.take(dir, () => this.#remove(one)))
+    const { became } = this.options
+    for (const [dir, { project, top, own, state }] of [...this.#waiting]) {
+      const { slug, change } = own
+      const end = await this.#remove(top, own)
+      /* Used, or pressed while it was looked at: it stays waiting, for when that ends. */
+      if (end === 'used') continue
+      this.#waiting.delete(dir)
+      if (end === 'removed') became({ project, top, slug, change, removed: true, said: goneSaid(change, state) })
+      else if (end !== 'missing') became({ project, top, slug, change, removed: false, said: keptSaid(change, state, end.kept) })
     }
   }
 
-  async #remove({ project, top, own, state }: Waiting): Promise<void> {
-    const { system, using, became, said } = this.options
+  /**
+   * A change was tried: keep `most` worktrees, the one at `slug` and the last ones before it. The oldest that may go
+   * goes; when none may, more are kept, and `done` hears the line that says so. Not waited for by the Try.
+   */
+  limit(project: string, top: string, slug: string, most: number, done: (warm: string[], line: string | null) => void): void {
+    this.#next(async () => {
+      const { system, became, said } = this.options
+      const shelf = `${top}-worktrees.noindex`
+      const at = new Map(system.folders(shelf).map((one) => [one.name, one.at]))
+      const owned = (await this.#owned(top)).sort((a, b) => (at.get(b.slug) ?? 0) - (at.get(a.slug) ?? 0))
+      for (const name of at.keys()) {
+        const dir = join(shelf, name)
+        if (name === slug || !TRIED_FOLDER.test(name) || owned.some((own) => own.slug === name) || this.#unrecorded.has(dir)) continue
+        this.#unrecorded.add(dir)
+        said(unrecordedSaid(dir))
+      }
+      const warm = [slug, ...owned.map((own) => own.slug).filter((name) => name !== slug)]
+      const kept: { name: string; why: string }[] = []
+      for (const own of owned.filter((one) => one.slug !== slug).reverse()) {
+        if (warm.length <= most) break
+        const end = await this.#remove(top, own)
+        if (this.#closed) return
+        if (end === 'used') kept.push({ name: own.slug, why: 'in use' })
+        else if (typeof end === 'object') kept.push({ name: own.slug, why: end.kept })
+        else warm.splice(warm.indexOf(own.slug), 1)
+        if (end === 'removed') became({ project, top, slug: own.slug, change: own.change, removed: true, said: pushedSaid(own.change) })
+      }
+      done(warm, warm.length > most ? overSaid(warm.length, most, kept) : null)
+    })
+  }
+
+  /**
+   * Remove one worktree with its scratch and ref, if it is Try it's to remove as it is now: the one way anything here
+   * is removed. `used`: something uses it. `kept`: why it is the person's. `missing`: it is no longer that worktree.
+   */
+  #remove(top: string, own: Own): Promise<'removed' | 'missing' | 'used' | { kept: string }> {
+    const { system, turns, using, said } = this.options
     const { dir, slug, change } = own
-    /* As it is now: it may have been removed, made anew or moved to another change since the reading. */
-    const still = (await this.#owned(top)).find((one) => one.dir === dir && sameChange(one.change, change))
-    const kept = still ? await this.#persons(still) : null
-    /* Used, or pressed while this looked: it stays waiting, for when that ends. Nothing is awaited from here to the removal. */
-    if (this.#closed || using(slug)) return
-    this.#waiting.delete(dir)
-    if (!still) return
-    if (kept) return became({ project, top, slug, change, removed: false, said: keptSaid(change, state, kept) })
-    const gone = await this.#git(top, ['worktree', 'remove', dir])
-    if (gone.code !== 0) {
-      const why = (gone.err || gone.out).trim().split('\n').at(-1) || `exit ${gone.code}`
-      return became({ project, top, slug, change, removed: false, said: keptSaid(change, state, `git did not remove it (${why})`) })
+    const ref = change.local ? null : keptRefOf(change)
+    const work = async () => {
+      /* As it is now: it may have been removed, made anew or moved to another change since it was listed. */
+      const still = (await this.#owned(top)).find((one) => one.dir === dir && sameChange(one.change, change))
+      const kept = still ? await this.#persons(still) : null
+      /* Pressed while this looked, too. Nothing is awaited from here to the removal. */
+      if (this.#closed || using(slug)) return 'used'
+      if (!still) return 'missing'
+      if (kept) return { kept }
+      const gone = await this.#git(top, ['worktree', 'remove', dir])
+      if (gone.code !== 0) return { kept: `git did not remove it (${(gone.err || gone.out).trim().split('\n').at(-1) || `exit ${gone.code}`})` }
+      const home = join(folderKey(top), slug)
+      const scratch = join(system.scratchBase, home)
+      const base = system.real(system.scratchBase)
+      if (system.exists(scratch)) {
+        if (base && system.real(scratch) === join(base, home)) system.remove(scratch)
+        else said(`The scratch folder of ${slug} is a link to another place, so it is left.`)
+      }
+      if (ref) await this.#git(top, ['update-ref', '--no-deref', '-d', ref])
+      return 'removed'
     }
-    const home = join(folderKey(top), slug)
-    const scratch = join(system.scratchBase, home)
-    const base = system.real(system.scratchBase)
-    if (system.exists(scratch)) {
-      if (base && system.real(scratch) === join(base, home)) system.remove(scratch)
-      else said(`The scratch folder of ${slug} is a link to another place, so it is left.`)
-    }
-    await this.#git(top, ['update-ref', '--no-deref', '-d', keptRefOf(change)])
-    became({ project, top, slug, change, removed: true, said: goneSaid(change, state) })
+    /* Alone with its ref and in its worktree, in the order a Try and a pick take them: a Try pressed from here on waits for it. */
+    const alone = () => turns.take(dir, work)
+    return ref ? turns.take(`${top}\u0000${ref}`, alone) : alone()
   }
 
   /** Why a worktree is the person's to keep, or null. Anything git cannot answer keeps it. */
@@ -220,6 +268,7 @@ export class Settled {
       if (!change || kept.dir !== dir || typeof kept.sha !== 'string' || !/^[0-9a-f]{40,64}$/.test(kept.sha)) return null
       if ((change.tracker !== 'github' && change.tracker !== 'gitlab') || !Number.isInteger(change.number)) return null
       if (![change.host, change.repo, change.ref, change.title].every((one) => typeof one === 'string')) return null
+      if (change.local && typeof change.local.branch !== 'string') return null
       return { dir, slug: slugOf(change), change, sha: kept.sha }
     } catch {
       return null
@@ -231,8 +280,8 @@ export class Settled {
     try {
       const home = await this.#home(dir)
       if (!home || (!made && !this.#read(home, dir))) return
-      const { tracker, host, repo, number, ref, title } = change
-      system.write(join(home, RECORD), JSON.stringify({ dir, sha, change: { tracker, host, repo, number, ref, title } }))
+      const { tracker, host, repo, number, ref, title, local } = change
+      system.write(join(home, RECORD), JSON.stringify({ dir, sha, change: { tracker, host, repo, number, ref, title, ...(local ? { local } : {}) } }))
     } catch (error) {
       said(`${slugOf(change)} is not recorded, so it stays when its change is merged: ${error instanceof Error ? error.message : String(error)}`)
     }
@@ -245,4 +294,4 @@ export class Settled {
   }
 }
 
-const sameChange = (one: Tried, other: Tried) => one.tracker === other.tracker && one.host === other.host && one.repo === other.repo && one.number === other.number
+const sameChange = (one: Tried, other: Tried) => one.tracker === other.tracker && one.host === other.host && one.repo === other.repo && one.number === other.number && one.local?.branch === other.local?.branch

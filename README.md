@@ -27,16 +27,18 @@ module shows pages.
   (`work.queue`), never by name. Installs go through its install line, with your own environment, so the package
   cache is used. With no queue that leases, a free port, said in the log.
 - **Views through the host.** `address.open`, in whichever module shows pages; Open views in the header for the rest.
-- **Cheap.** At most two tried changes are kept warm per repository; the oldest is removed (worktree, packages,
-  scratch) when a third is tried. Nothing runs on a timer: a run stops on Stop, on a switch, and when the last page of
-  its kehikko goes.
+- **Cheap.** Two tried changes are kept warm per repository; the oldest is removed (worktree, packages, scratch, ref)
+  when a third is tried. One with something of yours in it, or in use, stays and the next oldest goes; when none may
+  go, more than two are kept and the log says so. Nothing runs on a timer: a run stops on Stop, on a switch, and
+  when the last page of its kehikko goes.
 - **Fetched when you pick.** In a repository you have tried before, picking a change fetches its head, and moves the
   worktree it already has to it when nothing uses it and nothing in it changed. Its hunks show without a Try. Git only:
   nothing is installed or started, no git hook runs, and no worktree is made or removed until you press Try.
 - **Merged or closed.** When Kehikot's tracker reading says a change you tried is merged or closed, its worktree,
   scratch and fetched ref are removed, once nothing uses them. Kept, with why in one line: a worktree with changed or
   added files, commits of your own, a branch or a lock. Only worktrees Try it recorded making are looked at, so those
-  made before 0.9.0 stay until newer tries push them out. Files git ignores (an `.env` you added) go with the worktree.
+  made before 0.9.0 (a branch's: 0.9.1) stay, and the log names them for you to remove by
+  hand. Files git ignores (an `.env` you added) go with the worktree.
 - **New commits** say so beside Refresh; nothing restarts on its own.
 - **Look first.** Pictures in the change's description and comments, a preview a service deployed for it (Vercel, Netlify,
   Cloudflare and the like) and the CI runs that took pictures are offered before Try. They come from the tracker reading the
