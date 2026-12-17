@@ -24,8 +24,8 @@ describe('a line that names a place on somebody\'s computer', () => {
     `"${LINUX}/ada/src"`,
     `${OURS}/secret`,
     `${OURS}/secret/kehikko`,
-    `$HOME/Projects/secret`,
-    '${HOME}/Projects/secret',
+    `$HOME/${OURS.slice(2)}/secret`,
+    `\${HOME}/${OURS.slice(2)}/secret`,
     `${MAC}/you/x and ${MAC}/ada/x`,
     `${OURS}/kehikko and ${OURS}/secret`,
   ])('%# is found', (line) => expect(namesAPlace(line)).toBe(true))
