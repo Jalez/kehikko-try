@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, watch as fsWatch, writeFileSync, writeSync, type FSWatcher } from 'node:fs'
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, watch as fsWatch, writeFileSync, writeSync, type FSWatcher } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 
@@ -43,6 +43,10 @@ export interface System {
   leadsOut(path: string, root: string): string | null
   /** The path with every link on the way to it followed; null when nothing is there. */
   real(path: string): string | null
+  /** What is at `path` itself, a link not followed, its size and when it was last written (ms); null when nothing is. */
+  look(path: string): { kind: 'file' | 'folder' | 'other'; size: number; at: number } | null
+  /** The names in a folder; null when it cannot be read. */
+  names(path: string): string[] | null
   folder(path: string): void
   remove(path: string): void
   /**
@@ -147,6 +151,21 @@ export function realSystem(): System {
     real(path) {
       try {
         return realpathSync(path)
+      } catch {
+        return null
+      }
+    },
+    look(path) {
+      try {
+        const is = lstatSync(path)
+        return { kind: is.isDirectory() ? 'folder' : is.isFile() ? 'file' : 'other', size: is.size, at: is.mtimeMs }
+      } catch {
+        return null
+      }
+    },
+    names(path) {
+      try {
+        return readdirSync(path)
       } catch {
         return null
       }

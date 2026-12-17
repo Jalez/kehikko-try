@@ -12,8 +12,8 @@ import type { System } from './system.ts'
  *   be the old commit's (`installed`), so a Try installs again as it would after moving the worktree itself.
  * - Only in a repository Try it already keeps a warm worktree of. It makes none and removes none: a change with no
  *   worktree of its own is only fetched, since taking another change's would cost that one its installed packages.
- * - A worktree is moved only when no run uses it or is starting in it, nothing in it changed, and Try it put it where
- *   it is. Otherwise it is only fetched.
+ * - A worktree is moved only when no run uses it or is starting in it, nothing in it changed, Try it put it where it
+ *   is, and the head brings no file over one of the person's. Otherwise it is only fetched.
  * - It waits once for the pick to settle, runs one at a time, and drops what is no longer picked. No timer repeats.
  * - A failure is a line in the module's log, never the page's: Try fetches for itself, as it would have.
  */
@@ -72,6 +72,8 @@ export interface AheadOptions {
   turns: Turns
   /** Whether a run uses this worktree, or is starting in it. */
   using(slug: string): boolean
+  /** Why a worktree may not be moved to this commit: it would write over a file of the person's. Null: it may. */
+  blocked(dir: string, sha: string): Promise<string | null>
   /** A change's worktree was moved to this commit; said while nothing else is done in it. */
   moved(dir: string, change: Change, sha: string): Promise<void>
   /** The head of a kehikko's pick arrived. */
@@ -197,6 +199,7 @@ export class Ahead {
       if ((await this.#git(dir, shared)) !== (await this.#git(top, shared))) return false
       const last = await this.#git(dir, ['reflog', '-1', '--format=%gs', 'HEAD'])
       if (last !== '' && !last.startsWith('checkout:')) return false
+      if (await this.options.blocked(dir, sha)) return false
       await this.#git(dir, ['checkout', '--quiet', '--detach', sha])
       await this.options.moved(dir, change, sha)
       return true

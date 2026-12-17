@@ -3,6 +3,7 @@ import { isAbsolute, join } from 'node:path'
 import { TRIED_FOLDER, keptRefOf, slugOf, type Change } from '../engine/refs.ts'
 import { endedIn, goneSaid, keptSaid, overSaid, pushedSaid, unrecordedSaid, type Ended } from '../engine/settled.ts'
 import { QUIET, UNASKED, type Turns } from './ahead.ts'
+import { Ignored } from './ignored.ts'
 import { folderKey, type System } from './system.ts'
 
 /**
@@ -17,7 +18,8 @@ import { folderKey, type System } from './system.ts'
  * - Its record: `kehikot-try.json` in the worktree's own folder under `.git/worktrees/`, written when Try it made the
  *   worktree and at no other time. It goes with the worktree, so one made in its place later has none.
  * - Git: a worktree registered to this repository at that very path, with no link on the way to it.
- * - Nothing of the person's in it: no branch, no lock, no file changed or added, no commit that is not the change's.
+ * - Nothing of the person's in it: no branch, no lock, no file changed or added, no commit that is not the change's, and
+ *   no file git ignores that Try it's own steps did not write (`ignored.ts`).
  *
  * Git removes it, never forced. Whatever is not certain is left where it is.
  */
@@ -74,11 +76,45 @@ export class Settled {
   /** Folders named like Try it's that it has no record of, each said once. */
   #unrecorded = new Set<string>()
 
-  constructor(private readonly options: SettledOptions) {}
+  readonly #ignored: Ignored
+  #ending = new Set<Promise<void>>()
+
+  constructor(private readonly options: SettledOptions) {
+    this.#ignored = new Ignored({ system: options.system, git: (cwd, args) => this.#git(cwd, args), home: (dir) => this.#home(dir), said: options.said })
+  }
 
   /** Try it made this worktree for a change, at this commit. A record that cannot be written keeps the worktree for good. */
   async made(dir: string, change: Change, sha: string): Promise<void> {
     await this.#write(dir, change, sha, true)
+    await this.#ignored.made(dir)
+  }
+
+  /** A press is about to move a worktree to this commit: why it may not be, or null. Said while nothing else is done in it. */
+  async pressed(dir: string, sha: string): Promise<string | null> {
+    await this.#ignored.pressed(dir)
+    return this.blocked(dir, sha)
+  }
+
+  /** Why moving a worktree to a commit would write over a file of the person's, or null. */
+  blocked(dir: string, sha: string): Promise<string | null> {
+    return this.#ignored.blocks(dir, sha)
+  }
+
+  /** A try there is up, failed or was stopped: what its steps wrote is there now. */
+  up(dir: string): Promise<void> {
+    return this.options.turns.take(dir, () => this.#ignored.up(dir))
+  }
+
+  /** Whether anything used a worktree of this name since its files were last looked at. */
+  unseen(slug: string): boolean {
+    return this.#ignored.used(slug).length > 0
+  }
+
+  /** The last process that used the worktrees of this name ended. */
+  ended(slug: string): Promise<void> {
+    const work = Promise.all(this.#ignored.used(slug).map((dir) => this.options.turns.take(dir, () => this.#ignored.ended(dir)))).then(() => undefined)
+    this.#ending.add(work)
+    return work.finally(() => this.#ending.delete(work))
   }
 
   /** Try it moved a worktree to this commit. One it did not make gets no record. */
@@ -117,8 +153,10 @@ export class Settled {
   /** When all that was asked so far is done. */
   async settled(): Promise<void> {
     let line: Promise<void>
-    do await (line = this.#line)
-    while (line !== this.#line)
+    do {
+      await Promise.all(this.#ending)
+      await (line = this.#line)
+    } while (line !== this.#line || this.#ending.size > 0)
   }
 
   #next(work: () => Promise<void>): void {
@@ -218,7 +256,7 @@ export class Settled {
     const within = await this.#git(own.dir, ['merge-base', '--is-ancestor', 'HEAD', own.sha])
     const moves = await this.#git(own.dir, ['reflog', '--format=%gs', 'HEAD'])
     if (within.code !== 0 || moves.code !== 0 || moves.out.split('\n').some((line) => line !== '' && !line.startsWith('checkout:'))) return 'it has commits that are not the change’s'
-    return null
+    return this.#ignored.keeps(own.dir)
   }
 
   /** The worktrees beside a checkout that Try it made: registered there, at a path with no link in it, with its record. */
