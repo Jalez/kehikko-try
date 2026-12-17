@@ -1,18 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 
-import { IDLE, WARM_MOST, changeSaid, lineSaid, stateSaid, warmAfter } from '../engine/state.ts'
+import { IDLE, changeSaid, lineSaid, stateSaid } from '../engine/state.ts'
 
 const change = { ref: 'gh#9', tracker: 'github' as const, host: 'github.com', repo: 'a/b', number: 9, title: 'Fix it', url: '', state: 'open' as const }
-
-describe('kept warm', () => {
-  test('two, newest first; the oldest falls off', () => {
-    expect(WARM_MOST).toBe(2)
-    expect(warmAfter([], 'try-gh-1')).toEqual({ list: ['try-gh-1'], dropped: [] })
-    expect(warmAfter(['try-gh-1'], 'try-gh-2')).toEqual({ list: ['try-gh-2', 'try-gh-1'], dropped: [] })
-    expect(warmAfter(['try-gh-2', 'try-gh-1'], 'try-gh-3')).toEqual({ list: ['try-gh-3', 'try-gh-2'], dropped: ['try-gh-1'] })
-    expect(warmAfter(['try-gh-2', 'try-gh-1'], 'try-gh-1')).toEqual({ list: ['try-gh-1', 'try-gh-2'], dropped: [] })
-  })
-})
 
 describe('what is said', () => {
   test('busy phases with seconds in the body, none in the header', () => {

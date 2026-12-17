@@ -68,12 +68,6 @@ export interface TryState {
 
 export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null, failure: null, recipe: null, reported: null, takes: null, fixes: [], fetched: null, gone: {} }
 
-/** The warm list after `key` was tried: it first, at most `most`; and what fell off, to remove. */
-export function warmAfter(list: readonly string[], key: string, most: number = WARM_MOST): { list: string[]; dropped: string[] } {
-  const next = [key, ...list.filter((one) => one !== key)]
-  return { list: next.slice(0, most), dropped: next.slice(most) }
-}
-
 const seconds = (since: number, now: number) => Math.max(0, Math.round((now - since) / 1000))
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`

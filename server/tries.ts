@@ -5,8 +5,8 @@ import { TRY_RECIPE_FILE, TRY_RECIPE_FILES, WORK_COMMAND, WORK_PORTS, leaseLineF
 import { envOf, planOf, readRecipe, recipeText, viewsAt } from '../engine/recipe.ts'
 import { detect, gather, type Draft, type Looked } from '../engine/detect.ts'
 import { fixesFor } from '../engine/fixes.ts'
-import { BRANCH, TRIED_FOLDER, headRefOf, keptRefOf, keyOf, remoteFor, remoteForRepo, remotesIn, slugOf, type Change } from '../engine/refs.ts'
-import { BUSY, IDLE, WARM_MOST, changeSaid, warmAfter, type TryState } from '../engine/state.ts'
+import { BRANCH, headRefOf, keptRefOf, keyOf, remoteFor, remoteForRepo, remotesIn, slugOf, type Change } from '../engine/refs.ts'
+import { BUSY, IDLE, WARM_MOST, changeSaid, type TryState } from '../engine/state.ts'
 import { Ahead, Turns } from './ahead.ts'
 import { Settled, type Outcome } from './settled.ts'
 import { folderKey, quoted, type Child, type System } from './system.ts'
@@ -27,8 +27,9 @@ import { TOOL_FILES, cacheEnvOf, toolEnvOf, type Managers, type ToolEnv } from '
  *   package manager's cache is used, through the queue's install line when it has one.
  * - A pick alone only gets its change's head here (`ahead.ts`): git, and nothing that runs the app.
  * - Nothing runs on a timer: a run stops on Stop, on a switch to another change, and when the last page of its
- *   kehikko goes. At most `WARM_MOST` worktrees are kept per repository; the oldest is removed when a newer one is tried.
- * - A worktree Try it made goes when its change is merged or closed (`settled.ts`), never while anything uses it.
+ *   kehikko goes. At most `WARM_MOST` worktrees are kept per repository; the oldest goes when a newer one
+ *   is tried, and one whose change is merged or closed goes then. Both only by `settled.ts`: what Try it made, with
+ *   nothing of the person's in it, never while anything uses it.
  */
 
 /** What the work queue offers, from its `work.queue` descriptor: the lines a command goes into, `{command}` in each. */
@@ -533,6 +534,8 @@ export class Tries {
     const shelf = `${top}-worktrees.noindex`
     const slug = slugOf(change)
     const dir = join(shelf, slug)
+    /* One being removed right now is gone first, and made again. From the press on, none is (`#hold`). */
+    await this.#turns.take(dir, async () => undefined)
     if (system.exists(join(dir, '.git'))) {
       await this.#step(key, run, { key: 'checkout:move', label: `Moving the worktree to ${sha.slice(0, 7)}` }, () =>
         this.#turns.take(dir, async () => {
@@ -549,8 +552,15 @@ export class Tries {
         }),
       )
     }
-    const warm = await this.#keepWarm(top, shelf, slug)
-    this.#set(key, run, { warm })
+    /* Touch it, so it reads as the newest; then, beside this Try and never forced, the oldest over the limit goes. */
+    await system.run(['touch', dir], { cwd: top })
+    this.#settled.limit(project, top, slug, WARM_MOST, (warm, line) => {
+      if (line) {
+        this.#log(key, run, line)
+        this.options.said?.(line)
+      }
+      this.#set(key, run, { warm })
+    })
     if (!this.#live(key, run)) return
 
     /* The recipe: the branch's own (either committed place), else the person's checkout's, else the one Try it keeps
@@ -764,27 +774,6 @@ export class Tries {
       await system.pause(100)
     }
     return false
-  }
-
-  /** Keep this worktree warm, and remove the ones that fell off: their worktree, packages and scratch. */
-  async #keepWarm(top: string, shelf: string, slug: string): Promise<string[]> {
-    const { system } = this.options
-    const tried = system
-      .folders(shelf)
-      .filter((one) => TRIED_FOLDER.test(one.name) && one.name !== slug)
-      .sort((a, b) => b.at - a.at)
-      .map((one) => one.name)
-    const { list, dropped } = warmAfter(tried, slug, WARM_MOST)
-    for (const name of dropped) {
-      /* Never one a run elsewhere is using. */
-      const inUse = [...this.#runs.values()].some((run) => run.children.length > 0 && run.state.change !== null && slugOf(run.state.change) === name)
-      if (inUse) continue
-      const gone = await this.#turns.take(join(shelf, name), () => system.run(['git', 'worktree', 'remove', '--force', join(shelf, name)], { cwd: top }))
-      if (gone.code === 0) system.remove(join(system.scratchBase, folderKey(top), name))
-    }
-    /* Touch it, so it reads as the newest. */
-    await system.run(['touch', join(shelf, slug)], { cwd: top })
-    return list
   }
 
   async #within(top: string, remotes: Record<string, string>, shelf: string, change: Change, within: NonNullable<TryRecipe['within']>): Promise<{ recipe: TryRecipe; dir: string; sha: string }> {
