@@ -36,9 +36,18 @@ module shows pages.
   nothing is installed or started, no git hook runs, and no worktree is made or removed until you press Try.
 - **Merged or closed.** When Kehikot's tracker reading says a change you tried is merged or closed, its worktree,
   scratch and fetched ref are removed, once nothing uses them. Kept, with why in one line: a worktree with changed or
-  added files, commits of your own, a branch or a lock. Only worktrees Try it recorded making are looked at, so those
+  added files, commits of your own, a branch or a lock, or files git ignores that may be yours. Only worktrees Try it recorded making are looked at, so those
   made before 0.9.0 (a branch's: 0.9.1) stay, and the log names them for you to remove by
-  hand. Files git ignores (an `.env` you added) go with the worktree.
+  hand.
+- **Files git ignores.** An `.env` you typed into a tried copy is yours: it keeps the copy, and a new commit that brings a file
+  over it stops Refresh before anything changes, naming the file. Try it lists such files at your press, when the app answers,
+  and when it has ended. What appears between press and answer is Try it's (installs, generated files, an `.env` copied from
+  `.env.example`), as are packages and caches always, and logs, databases, process and lock files written while the app runs.
+  Everything else, whatever changes while nothing runs, and whatever it cannot explain is yours until the file is gone. So an
+  `.env` typed while a try is still installing or starting counts as Try it's: type it before the press or after the try ended.
+  An app that writes its own data into its folder keeps each copy, and the line names the files and where the copy is, for you to remove by hand.
+  Name that folder's variable in the recipe's `data` (`"data": ["DATA_DIR"]`): the app then writes it on scratch, and the
+  copy can go.
 - **New commits** say so beside Refresh; nothing restarts on its own.
 - **Look first.** Pictures in the change's description and comments, a preview a service deployed for it (Vercel, Netlify,
   Cloudflare and the like) and the CI runs that took pictures are offered before Try. They come from the tracker reading the

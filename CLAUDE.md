@@ -22,6 +22,7 @@ is how THIS repository is built, and the rules a change here keeps.
 | `server/system.ts` | The one file that touches the computer. Tests replace it. |
 | `server/ahead.ts` | A pick's head, here before Try is pressed (`/api/pick`): git only, hooks off, in a repository tried before. One at a time, once the pick settles; a Try joins it. |
 | `server/settled.ts`, `engine/settled.ts` | The one place a tried worktree is removed, with its scratch and ref, or said to be kept: when its change is merged or closed, and when a newer try makes more than `WARM_MOST`. The first is asked when the page says the host's reading moved (`/api/reread`), with one `tracker.get` for the changes Try it has a recorded worktree of. |
+| `server/ignored.ts`, `engine/ignored.ts` | Whose the files git does not keep are: listed at a press, when the try is up or failed, at Stop, when its last process ended, and before a removal or a checkout over them. The rule is the engine's (`knownAfter`), pure; the record is `kehikot-try-files.json` beside Try it's record of the worktree. |
 | `server/hunks.ts` | A change's hunks, read ONLY when its head is here: in its warm worktree, or the commit last fetched for it (`/api/hunks`). Never fetches, checks out or installs for it. |
 | `engine/evidence.ts`, `src/look.tsx` | What there is to look at before Try, from the same `detail` as About: pictures in its text, a deployed preview (known hosts, from checks and automated accounts' comments only), CI runs whose jobs take pictures. Pure, and its panel. A picture is fetched (`tracker.image`) and an address opened (`address.open`) only on the person's press. |
 | `engine/shots.ts`, `src/shots.tsx`, `src/thumbs.tsx` | CI's pictures (protocol 2.191.0): the first press lists what a run kept, with sizes (`tracker.shots`); the second downloads one, at most the size shown (`tracker.shotsOpen`); its pictures come six at a time (`tracker.shot`). Always two presses, whatever the size. The host judges the run, downloads and unpacks; `thumbs.tsx` draws every picture here. |
@@ -61,6 +62,10 @@ is how THIS repository is built, and the rules a change here keeps.
   (written into the worktree's own git folder when Try it made it) AND by git, never by a name or a path alone, and
   never with `--force`. A change, a file, a commit, a branch or a lock of the person's keeps it. Only a definite merged
   or closed counts. Whatever uses a worktree holds it (`#hold` in `tries.ts`); a new use needs the same.
+- **What cannot be explained is the person's.** A file git ignores is Try it's only when it appeared between a press and the
+  try being up, or is a package, a cache, or a log or database of a run. Never widen that because a copy is kept: a leftover copy is
+  better than a lost file. Every checkout over a worktree asks `blocked`/`pressed` first, since git writes over ignored
+  files without a word (`--no-overwrite-ignore` where there is no record, as in `#within`). Packages are never walked.
 - **Nothing on a timer.** A run stops on Stop, a switch, or its kehikko closing. The only waits are bounded ones while
   a process starts, and one short one for a pick to settle. The page's seconds counter is for the eye only.
 - **This repository is public.** No path of a person's home, no name or folder of their other projects, in a pull

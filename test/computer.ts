@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import type { Change } from '../engine/refs.ts'
 import { realSystem, type Child, type Ran, type System } from '../server/system.ts'
@@ -18,6 +18,9 @@ const RECIPE = JSON.stringify({
   processes: [{ name: 'app', start: 'serve' }],
   views: [{ name: 'App', process: 'app' }],
 })
+
+/** What the app's repository has git ignore. */
+const IGNORED = ['node_modules', '.next', 'dist', 'data', 'logs', '.env*', '!.env.example', '*.local', '*.log', '*.sqlite*', '*.pid', '*.tsbuildinfo', 'next-env.d.ts', '.DS_Store']
 
 const made: string[] = []
 /** Remove every computer made so far: for a file's `afterEach`. */
@@ -46,7 +49,7 @@ export function computer() {
   mkdirSync(join(author, '.kehikot/try'), { recursive: true })
   git(root, 'init', '-q', '-b', 'main', author)
   writeFileSync(join(author, '.kehikot/try/recipe.json'), RECIPE)
-  writeFileSync(join(author, '.gitignore'), 'node_modules\n')
+  writeFileSync(join(author, '.gitignore'), `${IGNORED.join('\n')}\n`)
   writeFileSync(join(author, 'lock'), 'main\n')
   git(author, 'add', '-A')
   git(author, 'commit', '-qm', 'main')
@@ -54,11 +57,16 @@ export function computer() {
   git(author, 'push', '-q', bare, 'main')
   git(root, 'clone', '-q', bare, top)
 
-  /** Push a commit to change `n` whose lockfile says `lock`, as its author does. Answers its head. */
-  const push = (n: number, lock: string): string => {
+  /** Push a commit to change `n` whose lockfile says `lock`, with these files too, as its author does. Answers its head. */
+  const push = (n: number, lock: string, files: Record<string, string> = {}): string => {
     git(author, 'checkout', '-q', '-B', `c${n}`, 'main')
     writeFileSync(join(author, 'lock'), `${lock}\n`)
-    git(author, 'commit', '-qam', lock)
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(dirname(join(author, path)), { recursive: true })
+      writeFileSync(join(author, path), text)
+    }
+    git(author, 'add', '-Af', '.')
+    git(author, 'commit', '-qm', lock)
     git(author, 'push', '-qf', bare, `HEAD:refs/pull/${n}/head`)
     return git(author, 'rev-parse', 'HEAD')
   }
@@ -70,6 +78,8 @@ export function computer() {
   const busy = new Map<string, number>()
   let overlapped = false
   const real = realSystem()
+  /** What the app does in its folder as it starts, before it answers. */
+  const app: { starts(dir: string): void } = { starts: () => {} }
   const system: System = {
     ...real,
     async run(argv, options): Promise<Ran> {
@@ -93,8 +103,9 @@ export function computer() {
         if (changes) busy.set(at, busy.get(at)! - 1)
       }
     },
-    start(line): Child {
+    start(line, { cwd }): Child {
       started.push(line)
+      app.starts(cwd)
       const script = /sh '?([^' ]+\.sh)'?/.exec(line)![1]!
       writeFileSync(script.replace(/\.sh$/, '.port'), '6000')
       let end: (code: number | null) => void = () => {}
@@ -113,7 +124,7 @@ export function computer() {
   const tries = new Tries({ system, queue: async () => null, readyWithinMs: 2_000, said: (line) => void said.push(line), reading: (_project, refs) => tracker.answer(refs) })
   const tree = (n: number) => join(`${top}-worktrees.noindex`, `try-gh-${n}`)
   return {
-    root, top, push, ran, started, system, tries, said, tracker, tree,
+    root, top, push, ran, started, system, tries, said, tracker, tree, app,
     key: Tries.key(top, 'main'),
     head: (n: number) => git(tree(n), 'rev-parse', 'HEAD'),
     marker: (n: number) => execFileSync('sh', ['-c', `cat ${join(root, 'scratch')}/*/try-gh-${n}/installed`], { encoding: 'utf8' }).trim(),
@@ -149,5 +160,8 @@ export async function tried(here: ReturnType<typeof computer>, ...numbers: numbe
     if (phase !== 'running') throw new Error(`not running: ${phase} ${why}`)
   }
   here.tries.stop(here.key)
+  /* Its process ends, and what it left is looked at. */
+  await Bun.sleep(1)
+  await here.tries.settled()
   here.clear()
 }

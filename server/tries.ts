@@ -101,7 +101,7 @@ interface Run {
   repo: string | null
   /** A log line waits to be told with the next ones (`#log`). */
   telling: ReturnType<typeof setTimeout> | null
-  /** The try's checkout, once made: where a failure's fix reads `.env.example` and the stack. */
+  /** The try's checkout, once its place is known: where a failure's fix reads `.env.example` and the stack. */
   dir?: string
   /** The file the recipe in use was read from, when a fix may be written there: the checkout's or the person's own, never the branch's. */
   recipeAt?: string | null
@@ -131,6 +131,7 @@ export class Tries {
       turns: this.#turns,
       using: (slug) => [...this.#runs.values()].some((run) => !['idle', 'stopped', 'failed'].includes(run.state.phase) && run.state.change !== null && slugOf(run.state.change) === slug),
       arrived: (key) => options.changed?.(key),
+      blocked: (dir, sha) => this.#settled.blocked(dir, sha),
       moved: (dir, change, sha) => this.#settled.moved(dir, change, sha),
       said: (line) => options.said?.(line),
     })
@@ -197,12 +198,15 @@ export class Tries {
   #hold(change: Change): () => void {
     const slug = slugOf(change)
     this.#held.set(slug, (this.#held.get(slug) ?? 0) + 1)
-    return () => {
+    const release = () => {
       const left = this.#held.get(slug)! - 1
       if (left > 0) return void this.#held.set(slug, left)
+      /* The last one: still in use until the files it left are looked at. */
+      if (this.#settled.unseen(slug)) return void this.#settled.ended(slug).finally(release)
       this.#held.delete(slug)
       this.#settled.freed()
     }
+    return release
   }
 
   /** A process of a run started: its worktree is in use until it has ended, whoever stopped it. */
@@ -269,6 +273,8 @@ export class Tries {
     run.unwatch = null
     for (const child of run.children) child.stop()
     run.children = []
+    /* From here on a file that appears is the person's, also while an install or a process is still ending. */
+    if (run.dir) void this.#settled.up(run.dir)
     if (run.state.phase === 'idle' || run.state.phase === 'needs-recipe') return
     this.#set(key, run, { phase: 'stopped', since: this.options.system.now(), why, views: [] })
   }
@@ -296,7 +302,8 @@ export class Tries {
     this.#say(project, keyOf(change), null)
     this.options.changed?.(key)
     try {
-      await this.#go(key, run, project, change)
+      /* However it went, what its steps wrote is looked at now; after a failure, before the person hears of it. */
+      await this.#go(key, run, project, change).finally(() => run.dir && this.#settled.up(run.dir))
     } catch (error) {
       if (this.#runs.get(key) === run && !run.ending) {
         for (const child of run.children) child.stop()
@@ -490,6 +497,9 @@ export class Tries {
 
   async #git(args: string[], cwd: string, what: string): Promise<string> {
     const ran = await this.options.system.run(['git', ...args], { cwd })
+    /* Files git will not write over are named above its last word. */
+    const over = /would be overwritten by checkout:\n((?:\t.*\n)+)/.exec(ran.err)?.[1]
+    if (over) throw new Error(`${what}: it would write over ${over.trim().split(/\n\t/).slice(0, 3).join(', ')} in ${cwd}. Move or delete it, then press Try again.`)
     if (ran.code !== 0) throw new Error(`${what}: ${(ran.err || ran.out).trim().split('\n').slice(-1)[0] ?? 'git failed'}`)
     return ran.out.trim()
   }
@@ -534,11 +544,14 @@ export class Tries {
     const shelf = `${top}-worktrees.noindex`
     const slug = slugOf(change)
     const dir = join(shelf, slug)
+    run.dir = dir
     /* One being removed right now is gone first, and made again. From the press on, none is (`#hold`). */
     await this.#turns.take(dir, async () => undefined)
     if (system.exists(join(dir, '.git'))) {
       await this.#step(key, run, { key: 'checkout:move', label: `Moving the worktree to ${sha.slice(0, 7)}` }, () =>
         this.#turns.take(dir, async () => {
+          const blocked = await this.#settled.pressed(dir, sha)
+          if (blocked) throw new Error(blocked)
           await this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head')
           await this.#settled.moved(dir, change, sha)
         }),
@@ -567,7 +580,6 @@ export class Tries {
        for them, else a draft to accept. */
     const places = this.#recipePlaces(dir, top)
     const own = places.reduce<ReturnType<typeof readRecipe>>((found, path) => found ?? readRecipe(system.read(path)), null)
-    run.dir = dir
     if (own === null) {
       /* Read once, now that a change without a recipe is tried: an agent's proposal first, else what the stack says. */
       const draft = this.#proposal(top) ?? detect(gather(this.#looked(dir)))
@@ -787,7 +799,7 @@ export class Tries {
       const kept = `refs/kehikot-try/within-${within.ref.replace(/[^A-Za-z0-9]+/g, '-')}`
       await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+refs/heads/${within.ref}:${kept}`], top, `Could not fetch ${within.repo} ${within.ref}`)
       sha = await this.#git(['rev-parse', kept], top, 'Could not read it')
-      if (system.exists(join(dir, '.git'))) await this.#git(['checkout', '--quiet', '--detach', sha], dir, `Could not move ${within.repo}`)
+      if (system.exists(join(dir, '.git'))) await this.#git(['checkout', '--quiet', '--no-overwrite-ignore', '--detach', sha], dir, `Could not move ${within.repo}`)
       else await this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, `Could not check out ${within.repo}`)
     } else {
       /* A clone without the history's contents (blobless), kept beside the tries and reused. */
@@ -797,7 +809,7 @@ export class Tries {
       }
       await this.#git(['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${within.ref}:refs/kehikot-try/within`], dir, `Could not fetch ${within.repo} ${within.ref}`)
       sha = await this.#git(['rev-parse', 'refs/kehikot-try/within'], dir, 'Could not read it')
-      await this.#git(['checkout', '--quiet', '--detach', sha], dir, `Could not check out ${within.repo}`)
+      await this.#git(['checkout', '--quiet', '--no-overwrite-ignore', '--detach', sha], dir, `Could not check out ${within.repo}`)
     }
     const read = readRecipe(system.read(join(dir, TRY_RECIPE_FILE)))
     if (read === null) throw new Error(`${within.repo} at ${within.ref} has no ${TRY_RECIPE_FILE}, so there is nothing to try this inside.`)

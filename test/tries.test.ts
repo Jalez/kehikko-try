@@ -124,6 +124,8 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
     exists: (path) => files.has(path) || folders.has(path),
     leadsOut: () => null,
     real: (path) => path,
+    look: () => null,
+    names: () => [],
     folder: (path) => void (folders.has(path) || folders.set(path, clock)),
     remove: (path) => {
       files.delete(path)
