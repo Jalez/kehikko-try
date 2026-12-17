@@ -26,6 +26,7 @@ import type { Host } from '../src/wire/use-kehikot.ts'
  *   ?case=checklist   the person's standing checklist beside the change: every state, a long line, a note being written.
  *   ?case=no-list     no standing checklist chosen: one line with how to make one.
  *   ?case=look        what to look at before Try: pictures shown, one refused, a preview and two CI runs.
+ *   ?case=shots       CI's pictures: a run's archives listed, one opened, one refused, one too large.
  *   ?theme=dark       the `dark` class on <html>.
  */
 const params = new URLSearchParams(location.search)
@@ -113,6 +114,20 @@ const picture = (url: string) => {
     draw.fillRect(...(at as [number, number, number, number]))
   }
   return { outcome: 'image', mime: 'image/png', base64: canvas.toDataURL('image/png').split(',')[1] }
+}
+/* What a run kept, as the host lists it, and one archive opened. */
+const ARCHIVES = [
+  { id: '1', name: 'build-logs', bytes: 41_000, held: false },
+  { id: '2', name: 'header-shots', bytes: 3_244_609, held: false },
+  { id: '3', name: 'every-primary-agent-in-every-container-visual-shots', bytes: 10_314_631, held: false },
+  { id: '4', name: 'ui-states-shots', bytes: 518_183, held: true },
+  { id: '5', name: 'whole-app-shots', bytes: 61_000_000, held: false },
+]
+const shots = (method: string, params: { archive?: string; n?: number }) => {
+  if (method === 'tracker.shots') return { outcome: 'listed', archives: ARCHIVES, clipped: false }
+  if (method === 'tracker.shot') return picture(SHOT(params.n === 1 ? 3 : 4 + (params.n! % 5)))
+  if (params.archive !== '2') return { outcome: 'declined', why: 'expired' }
+  return { outcome: 'opened', pictures: Array.from({ length: 20 }, (_, n) => ({ n, label: `header-${n}-380-dark.png`, mime: 'image/png', bytes: 9000 })), clipped: false }
 }
 const TWO = row(90, 'Switching project no longer silences the other projects, and the Inbox keeps every project’s dots while you are away')
 const change = ONE as unknown as NonNullable<TryState['change']>
@@ -223,7 +238,7 @@ const host = {
   spaceBranch: which === 'branch' ? 'space/try-it-slots' : null,
   spaceName: 'Try it',
   header: () => {},
-  request: async (method: string, params: { refs?: string[]; url?: string }) => method === 'tracker.image' ? picture(params.url!) : ({ rows: params.refs ? [which === 'look' ? LOOK : ONE, TWO].filter((one) => params.refs!.includes(one.ref)) : [ONE, TWO], sources: [], at: '2026-12-10T00:00:00Z' }),
+  request: async (method: string, params: { refs?: string[]; url?: string; archive?: string; n?: number }) => method === 'tracker.image' ? picture(params.url!) : method.startsWith('tracker.shot') ? shots(method, params) : ({ rows: params.refs ? [which === 'look' || which === 'shots' ? LOOK : ONE, TWO].filter((one) => params.refs!.includes(one.ref)) : [ONE, TWO], sources: [], at: '2026-12-10T00:00:00Z' }),
   openAddress: async () => ({ outcome: 'shown', why: '' }),
   locate: async () => ({ outcome: 'taken', why: '' }),
 } as unknown as Host

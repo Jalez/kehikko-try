@@ -89,12 +89,12 @@ describe('previews', () => {
 describe('CI pictures', () => {
   test('one line per run, opening the run’s artifacts; other jobs are left out', () => {
     const found = evidenceOf(change({ checks: [check('visual / header-shots', `${RUN}/job/1`), check('visual / ui-states', `${RUN}/job/2`, 'failed'), check('unit', `${RUN}/job/3`)] }))!
-    expect(found.shots).toEqual([{ url: `${RUN}#artifacts`, jobs: ['visual / header-shots', 'visual / ui-states'], failed: 1, running: 0 }])
+    expect(found.shots).toEqual([{ url: `${RUN}#artifacts`, check: `${RUN}/job/1`, jobs: ['visual / header-shots', 'visual / ui-states'], failed: 1, running: 0 }])
     expect(shotsSaid(found.shots[0]!)).toBe('CI took pictures in 2 jobs, 1 failed')
   })
 
   test('the words: one job by its name, and jobs not finished', () => {
-    const one = { url: RUN, jobs: ['shots'], failed: 0, running: 0 }
+    const one = { url: RUN, check: null, jobs: ['shots'], failed: 0, running: 0 }
     expect(shotsSaid(one)).toBe('CI took pictures in 1 job: shots')
     expect(shotsSaid({ ...one, running: 1 })).toBe('CI is taking pictures in 1 job: shots')
     expect(shotsSaid({ ...one, jobs: ['a', 'b', 'c'], running: 1 })).toBe('CI took pictures in 3 jobs, 1 not finished')
@@ -106,7 +106,7 @@ describe('CI pictures', () => {
 
   test('a GitLab job and another service open at their own address', () => {
     const urls = ['https://git.example.org/g/a/-/jobs/9', 'https://www.chromatic.com/build?appId=1&number=2']
-    expect(evidenceOf(change({ checks: [check('screenshots', urls[0]), check('Chromatic / UI tests', urls[1])] }))!.shots.map((one) => one.url)).toEqual(urls)
+    expect(evidenceOf(change({ checks: [check('screenshots', urls[0]), check('Chromatic / UI tests', urls[1])] }))!.shots.map((one) => [one.url, one.check])).toEqual(urls.map((url) => [url, null]))
   })
 })
 
