@@ -50,9 +50,10 @@ export const DECLARED: Manifest = manifestSchema.parse({
     protocol: `>=${PROTOCOL} <${PROTOCOL + 1}`,
     /*
      * Only what is called:
-     * - trackers:read — `tracker.get` for the picked refs (and the space's changes, to offer when nothing is picked).
-     * - address:open — `address.open` for a view of the running app, on the person's press: whichever module
-     *   shows pages opens it. Try it never names one.
+     * - trackers:read — `tracker.get` for the picked refs (and the space's changes, to offer when nothing is picked), and
+     *   `tracker.image` for a picture in the change's own text, on the person's press.
+     * - address:open — `address.open` for a view of the running app, a deployed preview or the CI run that took
+     *   pictures, on the person's press: whichever module shows pages opens it. Try it never names one.
      * - services:read — `services.find` from the server: `work.queue`, the queue's lease and install lines; and
      *   `checklist.holder`, the module that keeps the person's checklists, whose standing list for the change shown is
      *   drawn here and takes the person's answers. Try it keeps nothing of it and never names the module.
