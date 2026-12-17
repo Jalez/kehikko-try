@@ -24,9 +24,11 @@ export interface HeaderFacts {
   target: Change | null
   /** Why there is no target, as a sentence, when there is none. */
   noTarget: string
+  /** The views the change concerns, by index (`viewsConcerned`); absent: every view. */
+  concerned?: readonly number[]
 }
 
-export function headerItems({ state, target, noTarget }: HeaderFacts): HeaderItem[] {
+export function headerItems({ state, target, noTarget, concerned }: HeaderFacts): HeaderItem[] {
   const busy = BUSY.includes(state.phase)
   const live = busy || state.phase === 'running'
   const said = stateSaid(state, null)
@@ -68,14 +70,9 @@ export function headerItems({ state, target, noTarget }: HeaderFacts): HeaderIte
       result: state.reported?.outcome === 'sent' ? 'Sent' : null,
     })
   }
-  if (state.phase === 'running' && state.views.length > 0) {
-    items.push({
-      kind: 'go',
-      id: 'views',
-      label: 'Open views',
-      agents: true,
-      options: state.views.slice(0, 8).map((view, at) => ({ id: `view-${at}`, label: fit(view.name) })),
-    })
+  const shown = state.views.flatMap((view, at) => (at < 8 && (!concerned || concerned.includes(at)) ? [{ id: `view-${at}`, label: fit(view.name) }] : []))
+  if (state.phase === 'running' && shown.length > 0) {
+    items.push({ kind: 'go', id: 'views', label: 'Open views', agents: true, options: shown })
   }
   return headerItemsSchema.parse(items)
 }
@@ -83,13 +80,14 @@ export function headerItems({ state, target, noTarget }: HeaderFacts): HeaderIte
 export type Press = { act: 'try' } | { act: 'stop' } | { act: 'refresh' } | { act: 'fix' } | { act: 'view'; at: number }
 
 /** What a press asks for, or a sentence saying why it was not taken. */
-export function pressed(item: string, value: unknown, state: TryState): Press | string {
+export function pressed(item: string, value: unknown, state: TryState, concerned?: readonly number[]): Press | string {
   if (item === 'try') return { act: 'try' }
   if (item === 'stop') return { act: 'stop' }
   if (item === 'refresh') return { act: 'refresh' }
   if (item === 'fix') return state.phase === 'failed' ? { act: 'fix' } : 'Nothing has failed, so there is nothing to send.'
   if (item === 'views') {
     const at = typeof value === 'string' && /^view-\d$/.test(value) ? Number(value.slice(5)) : -1
+    if (at >= 0 && at < state.views.length && concerned && !concerned.includes(at)) return 'This change does not touch that view.'
     return at >= 0 && at < state.views.length ? { act: 'view', at } : 'That view is not open any more.'
   }
   return `Try it has nothing called "${item.slice(0, 40)}" to press.`

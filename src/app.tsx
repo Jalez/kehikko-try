@@ -8,6 +8,7 @@ import { branchTarget, changeOf, keyOf, moved, pickOf, type Change, type Choice 
 import { TOP_LEVEL, aboutOf, foldBody, foldCommits, type About, type AboutCommit } from '../engine/about.ts'
 import { fileLocation, hunkLocation, hunkSaid, locateSaid, type Hunk, type LocateAnswer } from '../engine/locations.ts'
 import { recipeText, type Draft } from '../engine/recipe.ts'
+import { concernSaid, viewsConcerned } from '../engine/concerned.ts'
 import type { TryRecipe } from 'kehikot-module-protocol'
 import { BUSY, IDLE, changeSaid, lineSaid, stateSaid, type TryState } from '../engine/state.ts'
 import { HeaderFallback, headerFallbackShows } from 'kehikot-module-protocol/client/header-fallback'
@@ -172,6 +173,16 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
     return () => clearInterval(tick)
   }, [busy])
 
+  /* The views the tried change concerns, from the files the tracker reading lists for it: unknown until its detail is read whole. */
+  const changedFiles = useMemo(() => {
+    if (!about || !about.read || about.filesClipped || !tried) return null
+    if (about.change.repo !== tried.repo || about.change.number !== tried.number) return null
+    return Object.values(about.filesIn).flat()
+  }, [about, tried])
+  const concern = useMemo(() => viewsConcerned(state.views, changedFiles), [state.views, changedFiles])
+  const concerned = useMemo(() => concern.open.map((one) => one.at), [concern])
+  const concernWords = useMemo(() => concernSaid(state.views, concern), [state.views, concern])
+
   const open = useCallback(
     async (at: number) => {
       const view = state.views[at]
@@ -183,16 +194,16 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
     [host, state.views, tried],
   )
 
-  /* Every view opens once a run is up, each in its own slot: the person pressed Try to see it, all of it at once. */
+  /* The views the change concerns open once a run is up, each in its own slot: the person pressed Try to see them, all at once. */
   const openedFor = useRef<number | null>(null)
   useEffect(() => {
-    if (state.phase === 'running' && state.views.length > 0 && openedFor.current !== state.since) {
+    if (state.phase === 'running' && concerned.length > 0 && openedFor.current !== state.since) {
       openedFor.current = state.since
       void (async () => {
-        for (let at = 0; at < state.views.length; at++) await open(at)
+        for (const at of concerned) await open(at)
       })()
     }
-  }, [state.phase, state.since, state.views.length, open])
+  }, [state.phase, state.since, concerned, open])
 
   const act = useCallback(
     async (path: string, extra: Record<string, unknown> = {}) => {
@@ -204,7 +215,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
 
   const press = useCallback(
     (item: string, value: unknown, pass?: string): string | void => {
-      const asked = pressed(item, value, state)
+      const asked = pressed(item, value, state, concerned)
       /* The host's pass for the person's own press, handed to the server with the Try it starts: its lease is theirs. */
       const proof = pass ? { personPass: pass } : {}
       if (typeof asked === 'string') return asked
@@ -218,11 +229,11 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
         void act('api/try', { change: latest ?? tried, ...proof })
       } else void open(asked.at)
     },
-    [state, target, noTarget, act, tried, latest, open],
+    [state, target, noTarget, act, tried, latest, open, concerned],
   )
   if (pressRef) pressRef.current = press
 
-  const items = useMemo(() => headerItems({ state, target, noTarget }), [state, target, noTarget])
+  const items = useMemo(() => headerItems({ state, target, noTarget, concerned }), [state, target, noTarget, concerned])
   const { header } = host
   useEffect(() => header(items), [header, items])
 
@@ -262,14 +273,26 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
 
             {state.phase === 'running' && state.views.length > 0 ? (
               <section className="flex flex-col gap-1" aria-label="Views">
-                {state.views.map((view, at) => (
-                  <div key={view.url} className="flex min-w-0 items-center gap-2">
-                    <Button size="sm" variant="outline" onClick={() => void open(at)}>
-                      Open {view.name}
-                    </Button>
-                    <span className="truncate text-xs text-muted-foreground">{view.url}</span>
-                  </div>
-                ))}
+                {concern.open.map(({ at }) => {
+                  const view = state.views[at]!
+                  const why = concernWords.because[at]
+                  return (
+                    <div key={view.url} className="flex min-w-0 flex-col gap-0.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <Button size="sm" variant="outline" onClick={() => void open(at)}>
+                          Open {view.name}
+                        </Button>
+                        <span className="truncate text-xs text-muted-foreground">{view.url}</span>
+                      </div>
+                      {why ? (
+                        <p className="text-xs text-muted-foreground break-all" data-view-why>
+                          {why}
+                        </p>
+                      ) : null}
+                    </div>
+                  )
+                })}
+                {concernWords.line ? <p className="text-xs text-muted-foreground break-words">{concernWords.line}</p> : null}
               </section>
             ) : null}
 
