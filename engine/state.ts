@@ -60,9 +60,11 @@ export interface TryState {
   reported: { by: 'auto' | 'person'; outcome: 'sent' | 'declined'; why: string } | null
   /** When it failed: what would fix it, each the recipe with one change, taken with one press. */
   fixes: Fix[]
+  /** The last head fetched ahead of a Try for this kehikko's pick (`server/ahead.ts`): `gh-7 <commit>`. Its hunks can be read. */
+  fetched: string | null
 }
 
-export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null, failure: null, recipe: null, reported: null, takes: null, fixes: [] }
+export const IDLE: TryState = { phase: 'idle', change: null, sha: null, since: 0, why: null, views: [], moved: false, draft: null, warm: [], log: [], steps: [], plan: [], expected: {}, found: false, files: [], data: null, failure: null, recipe: null, reported: null, takes: null, fixes: [], fetched: null }
 
 /** The warm list after `key` was tried: it first, at most `most`; and what fell off, to remove. */
 export function warmAfter(list: readonly string[], key: string, most: number = WARM_MOST): { list: string[]; dropped: string[] } {

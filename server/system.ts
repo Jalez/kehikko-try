@@ -26,15 +26,15 @@ export interface Child {
 }
 
 export interface System {
-  /** Run to the end. `env` replaces the environment when given; `line` hears each line it prints as it prints it. */
-  run(argv: readonly string[], options: { cwd: string; env?: Record<string, string>; line?(text: string): void }): Promise<Ran>
+  /** Run to the end, or until `signal` stops it. `env` replaces the environment when given; `line` hears each line it prints as it prints it. */
+  run(argv: readonly string[], options: { cwd: string; env?: Record<string, string>; line?(text: string): void; signal?: AbortSignal }): Promise<Ran>
   /** Start a shell line that runs until stopped, in a process group of its own; each line it prints goes to `line`. */
   start(line: string, options: { cwd: string; env: Record<string, string>; line(text: string): void }): Child
   /** Whether something answers HTTP at this address. Any status is an answer. */
   answers(url: string): Promise<boolean>
   /** A port nothing listens on, from 5300 up, for a run when no work queue leases one. */
   freePort(): Promise<number>
-  /** Wait this long. Used only while a process is starting, to look again whether it answers. */
+  /** Wait this long, once: while a process is starting, to look again whether it answers, and for a pick to settle. */
   pause(ms: number): Promise<void>
   read(path: string): string | null
   write(path: string, text: string): void
@@ -64,7 +64,7 @@ export function realSystem(): System {
   return {
     run(argv, options) {
       return new Promise((done) => {
-        const child = spawn(argv[0]!, argv.slice(1), { cwd: options.cwd, env: options.env ?? (process.env as Record<string, string>), stdio: ['ignore', 'pipe', 'pipe'] })
+        const child = spawn(argv[0]!, argv.slice(1), { cwd: options.cwd, env: options.env ?? (process.env as Record<string, string>), stdio: ['ignore', 'pipe', 'pipe'], ...(options.signal ? { signal: options.signal } : {}) })
         let out = ''
         let err = ''
         const heard = (chunk: Buffer) => {

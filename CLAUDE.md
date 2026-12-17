@@ -20,7 +20,8 @@ is how THIS repository is built, and the rules a change here keeps.
 | `engine/state.ts` | `TryState`, `WARM_MOST` (2), `warmAfter`, and every word said about a try. Pure. |
 | `server/tries.ts` | The engine: one try per kehikko, warm worktrees per repository, installs, leases, readiness. |
 | `server/system.ts` | The one file that touches the computer. Tests replace it. |
-| `server/hunks.ts` | A change's hunks, read from its warm worktree ONLY when that is at the change's head (`/api/hunks`). Never fetches, checks out or installs for it. |
+| `server/ahead.ts` | A pick's head, here before Try is pressed (`/api/pick`): git only, hooks off, in a repository tried before. One at a time, once the pick settles; a Try joins it. |
+| `server/hunks.ts` | A change's hunks, read ONLY when its head is here: in its warm worktree, or the commit last fetched for it (`/api/hunks`). Never fetches, checks out or installs for it. |
 | `engine/evidence.ts`, `src/look.tsx` | What there is to look at before Try, from the same `detail` as About: pictures in its text, a deployed preview (known hosts, from checks and automated accounts' comments only), CI runs whose jobs take pictures. Pure, and its panel. A picture is fetched (`tracker.image`) and an address opened (`address.open`) only on the person's press. |
 | `server/checklist.ts`, `engine/checklist.ts`, `src/checklist.tsx` | The person's standing checklist for the change shown, through `checklist.holder`'s `forRef` (protocol 2.190.0): read, answered, its words, and its panel. Nothing of it is kept here. |
 | `server/door.ts` | `read_try`, which reads, and `propose_recipe`, which keeps an agent's recipe as a proposal the person takes. |
@@ -45,8 +46,12 @@ is how THIS repository is built, and the rules a change here keeps.
   its keeper moved.
 - **The queue by service.** Lease and install lines come from `services.find` → `work.queue`. Never name the Queue,
   its CLI or its flags.
+- **A pick fetches, never starts.** For a pick alone: no install, process, lease, recipe or git hook, no worktree made
+  or removed, and no worktree moved that a run uses, that is dirty, or that Try it did not put where it is. Git operations
+  that change a worktree or fetch a change go through `Turns`, so a Try and a pick never race. `installed` stays the
+  commit that was installed: Try decides from it whether to install.
 - **Nothing on a timer.** A run stops on Stop, a switch, or its kehikko closing. The only waits are bounded ones while
-  a process starts. The page's seconds counter is for the eye only.
+  a process starts, and one short one for a pick to settle. The page's seconds counter is for the eye only.
 - **Strings are text.** Every label, line and log line is drawn as text, never markup or a link.
 
 ## Working on it

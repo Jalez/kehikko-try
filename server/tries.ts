@@ -5,8 +5,9 @@ import { TRY_RECIPE_FILE, TRY_RECIPE_FILES, WORK_COMMAND, WORK_PORTS, leaseLineF
 import { envOf, planOf, readRecipe, recipeText, viewsAt } from '../engine/recipe.ts'
 import { detect, gather, type Draft, type Looked } from '../engine/detect.ts'
 import { fixesFor } from '../engine/fixes.ts'
-import { BRANCH, TRIED_FOLDER, headRefOf, keptRefOf, remoteFor, remoteForRepo, slugOf, type Change } from '../engine/refs.ts'
+import { BRANCH, TRIED_FOLDER, headRefOf, keptRefOf, remoteFor, remoteForRepo, remotesIn, slugOf, type Change } from '../engine/refs.ts'
 import { BUSY, IDLE, WARM_MOST, changeSaid, warmAfter, type TryState } from '../engine/state.ts'
+import { Ahead, Turns } from './ahead.ts'
 import { folderKey, quoted, type Child, type System } from './system.ts'
 import { Timings, tryDir } from './timings.ts'
 import type { PlannedStep } from '../engine/progress.ts'
@@ -23,6 +24,7 @@ import { TOOL_FILES, cacheEnvOf, toolEnvOf, type Managers, type ToolEnv } from '
  * - Every process runs on scratch (the protocol's `scratchEnv`) and gets its port from the work queue's lease line,
  *   found through the host (`services.find`), never by name. Installs run with the person's own environment, so the
  *   package manager's cache is used, through the queue's install line when it has one.
+ * - A pick alone only gets its change's head here (`ahead.ts`): git, and nothing that runs the app.
  * - Nothing runs on a timer: a run stops on Stop, on a switch to another change, and when the last page of its
  *   kehikko goes. At most `WARM_MOST` worktrees are kept per repository; the oldest is removed when a newer one is tried.
  */
@@ -59,6 +61,8 @@ export interface TriesOptions {
    * (`messages.tell` to the kehikko's place). Plain text; it only tells.
    */
   report?(project: string, kehikko: string, text: string): Promise<{ sent: boolean; why: string }>
+  /** A line for this module's own log: what the page does not need to say. */
+  said?(line: string): void
 }
 
 /** A step's failure, with the exit code a command ended with. */
@@ -103,8 +107,18 @@ export class Tries {
   #runs = new Map<string, Run>()
   #next = 1
   readonly #timings: Timings
+  /** One git operation at a time in a worktree, and one fetch at a time of a change. */
+  readonly #turns = new Turns()
+  readonly #ahead: Ahead
   constructor(readonly options: TriesOptions) {
     this.#timings = options.timings ?? new Timings(options.system)
+    this.#ahead = new Ahead({
+      system: options.system,
+      turns: this.#turns,
+      using: (slug) => [...this.#runs.values()].some((run) => !['idle', 'stopped', 'failed'].includes(run.state.phase) && run.state.change !== null && slugOf(run.state.change) === slug),
+      arrived: (key) => options.changed?.(key),
+      said: (line) => options.said?.(line),
+    })
   }
 
   /** The key one kehikko's try is kept under. */
@@ -113,7 +127,17 @@ export class Tries {
   }
 
   state(key: string): TryState {
-    return this.#runs.get(key)?.state ?? IDLE
+    return { ...(this.#runs.get(key)?.state ?? IDLE), fetched: this.#ahead.fetched(key) }
+  }
+
+  /** What is picked on a kehikko now, null for nothing: its head is fetched ahead of a Try, where one was tried before. */
+  pick(project: string, kehikko: string | null, change: Change | null): void {
+    this.#ahead.pick(Tries.key(project, kehikko), project, change)
+  }
+
+  /** When every pick said so far is fetched, or dropped. */
+  picked(): Promise<void> {
+    return this.#ahead.settled()
   }
 
   /** Every kehikko's try in a project, for an agent's read. */
@@ -180,6 +204,7 @@ export class Tries {
 
   /** Stop every run: the module is going. */
   stopAll(): void {
+    this.#ahead.drop()
     for (const key of this.#runs.keys()) this.stop(key)
   }
 
@@ -398,13 +423,7 @@ export class Tries {
   }
 
   async #remotes(top: string): Promise<Record<string, string>> {
-    const out = await this.#git(['remote', '-v'], top, 'Could not read the remotes')
-    const remotes: Record<string, string> = {}
-    for (const line of out.split('\n')) {
-      const match = /^(\S+)\s+(\S+)\s+\(fetch\)$/.exec(line.trim())
-      if (match) remotes[match[1]!] = match[2]!
-    }
-    return remotes
+    return remotesIn(await this.#git(['remote', '-v'], top, 'Could not read the remotes'))
   }
 
   async #go(key: string, run: Run, project: string, change: Change): Promise<void> {
@@ -425,10 +444,12 @@ export class Tries {
 
       /* Fetch the head the tracker keeps for the change (forks too), into a ref of our own: no branch moves. */
       const kept = keptRefOf(change)
-      sha = await this.#step(key, run, { key: 'fetch', label: `Fetching ${changeSaid(change)}` }, async () => {
-        await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+${headRefOf(change)}:${kept}`], top, `Could not fetch ${changeSaid(change)}`)
-        return this.#git(['rev-parse', kept], top, 'Could not read the fetched head')
-      })
+      sha = await this.#step(key, run, { key: 'fetch', label: `Fetching ${changeSaid(change)}` }, () =>
+        this.#ahead.join(top, change, async () => {
+          await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+${headRefOf(change)}:${kept}`], top, `Could not fetch ${changeSaid(change)}`)
+          return this.#git(['rev-parse', kept], top, 'Could not read the fetched head')
+        }),
+      )
     }
     if (!this.#live(key, run)) return
 
@@ -439,12 +460,12 @@ export class Tries {
     const dir = join(shelf, slug)
     if (system.exists(join(dir, '.git'))) {
       await this.#step(key, run, { key: 'checkout:move', label: `Moving the worktree to ${sha.slice(0, 7)}` }, () =>
-        this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head'),
+        this.#turns.take(dir, () => this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head')),
       )
     } else {
       system.folder(shelf)
       await this.#step(key, run, { key: 'checkout:new', label: `Making the worktree ${slug}` }, () =>
-        this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, 'Could not make the worktree'),
+        this.#turns.take(dir, () => this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, 'Could not make the worktree')),
       )
     }
     const warm = await this.#keepWarm(top, shelf, slug)
@@ -677,7 +698,7 @@ export class Tries {
       /* Never one a run elsewhere is using. */
       const inUse = [...this.#runs.values()].some((run) => run.children.length > 0 && run.state.change !== null && slugOf(run.state.change) === name)
       if (inUse) continue
-      const gone = await system.run(['git', 'worktree', 'remove', '--force', join(shelf, name)], { cwd: top })
+      const gone = await this.#turns.take(join(shelf, name), () => system.run(['git', 'worktree', 'remove', '--force', join(shelf, name)], { cwd: top }))
       if (gone.code === 0) system.remove(join(system.scratchBase, folderKey(top), name))
     }
     /* Touch it, so it reads as the newest. */

@@ -130,6 +130,22 @@ function useDetail(host: Host, change: Change | null): TrackerRow | null {
   return row && ref && row.ref === ref ? row : null
 }
 
+/**
+ * Tell the server what is picked once the tracker said its head, and when it is none again: it may fetch that head
+ * ahead of a Try (`server/ahead.ts`), and starts nothing. What becomes of it is not said on the page.
+ */
+function usePick(server: Server, place: Place | null, target: Change | null, head: string | undefined): void {
+  const told = useRef<string | null>(null)
+  const change = target && !target.local && head ? { ...target, headSha: head } : null
+  const key = place && change ? JSON.stringify([place, change]) : null
+  useEffect(() => {
+    if (!place || told.current === key) return
+    told.current = key
+    void server.post('api/pick', { ...place, change }).catch(() => undefined)
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` names the place, the change and its head
+  }, [server, key])
+}
+
 export function App() {
   const pressRef = useRef<(item: string, value: unknown, pass?: string) => string | void>(() => undefined)
   /* `pass`: the host's proof that the person pressed with their own click (protocol 2.170.0); handed on with a Try. */
@@ -165,6 +181,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
   const detailed = useDetail(host, showing)
   const about = useMemo(() => aboutOf(detailed), [detailed])
   const evidence = useMemo(() => evidenceOf(detailed), [detailed])
+  usePick(server, place, target, target && about?.ref === target.ref ? about.head : undefined)
   const noTarget =
     choice.kind === 'several' ? 'Several pull or merge requests are picked: choose one below.' : 'Pick one pull or merge request on the kehikko first.'
 
@@ -284,7 +301,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
 
             {about && evidence ? <LookPanel key={about.ref} evidence={evidence} changeRef={about.ref} title={about.title} host={host} /> : null}
 
-            {about ? <AboutPanel about={about} host={host} server={server} place={place} warm={`${state.sha ?? ''} ${state.warm.join(' ')}`} /> : null}
+            {about ? <AboutPanel about={about} host={host} server={server} place={place} warm={`${state.sha ?? ''} ${state.warm.join(' ')} ${state.fetched ?? ''}`} /> : null}
 
             {place && showing && !showing.local ? <ChecklistPanel key={keyOf(showing)} change={showing} place={place} server={server} content={host.content} /> : null}
 

@@ -150,6 +150,16 @@ export function remoteIs(url: string, host: string, repo: string): boolean {
   return at.toLowerCase() === host.toLowerCase() && clean.toLowerCase() === repo.toLowerCase()
 }
 
+/** The remotes `git remote -v` lists: name → fetch address. */
+export function remotesIn(listed: string): Record<string, string> {
+  const remotes: Record<string, string> = {}
+  for (const line of listed.split('\n')) {
+    const match = /^(\S+)\s+(\S+)\s+\(fetch\)$/.exec(line.trim())
+    if (match) remotes[match[1]!] = match[2]!
+  }
+  return remotes
+}
+
 /**
  * A remote of a repository that names this one, by its remotes as `git remote -v` lists them (name → fetch
  * address). `origin` first when several do.
