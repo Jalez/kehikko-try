@@ -42,9 +42,10 @@ export const DECLARED: Manifest = manifestSchema.parse({
   partless: 'Try it follows the pull or merge request picked on the kehikko, whatever part of the epic it is in.',
   /*
    * selection: what to try is the change picked on the kehikko. tracker: the change is read again when the host's
-   * reading moves, to say "New commits" (never to restart).
+   * reading moves, to say "New commits" (never to restart). content: the person's checklist beside the change is read
+   * again when the module that keeps it says its data moved.
    */
-  reacts: ['selection', 'tracker'],
+  reacts: ['selection', 'tracker', 'content'],
   declares: {
     protocol: `>=${PROTOCOL} <${PROTOCOL + 1}`,
     /*
@@ -52,7 +53,9 @@ export const DECLARED: Manifest = manifestSchema.parse({
      * - trackers:read — `tracker.get` for the picked refs (and the space's changes, to offer when nothing is picked).
      * - address:open — `address.open` for a view of the running app, on the person's press: whichever module
      *   shows pages opens it. Try it never names one.
-     * - services:read — `services.find` → `work.queue` from the server: the queue's lease and install lines.
+     * - services:read — `services.find` from the server: `work.queue`, the queue's lease and install lines; and
+     *   `checklist.holder`, the module that keeps the person's checklists, whose standing list for the change shown is
+     *   drawn here and takes the person's answers. Try it keeps nothing of it and never names the module.
      * - agents:message — `messages.tell` to the kehikko's place from the server, once per failed try, and on the person's
      *   "Fix with agent": the failure told to the kehikko's agent (Jalez/kehikko#777). It only tells.
      * - location:set — `location.set` on the person's press of a file or hunk in About: the modules that read code

@@ -16,6 +16,8 @@ import { Button } from '@/components/ui/button'
 import { headerItems, pressed } from '@/header'
 import { useKehikot, type Host } from '@/wire/use-kehikot'
 import { Starting } from '@/starting'
+import { ChecklistPanel, type ChecklistServer } from '@/checklist'
+import type { ChecklistSaid } from '../engine/checklist.ts'
 
 /**
  * The page. It follows the change picked on the kehikko (`context.selection`, read through `tracker.get`), declares
@@ -25,7 +27,7 @@ import { Starting } from '@/starting'
  */
 
 /** What the page asks its own server, as a plain object, so a test draws the screen with a made-up one. */
-export interface Server {
+export interface Server extends ChecklistServer<Place> {
   follow(place: Place, heard: (state: TryState) => void): () => void
   post(path: string, body: Record<string, unknown>): Promise<string | null>
   /** A file the recipe names, on the person's press: its text and where it is, or why not. */
@@ -36,7 +38,16 @@ export interface Server {
 
 type Place = { project: string; kehikko: string | null }
 
+/** The checklist out of this server's answer, or why not. */
+async function checklistOf(path: string, body: Record<string, unknown>): Promise<ChecklistSaid | string> {
+  const asked = await ask<{ checklist?: ChecklistSaid }>(path, { body })
+  if (!asked.ok) return asked.error
+  return asked.body?.checklist ?? 'It answered nothing that reads.'
+}
+
 export const realServer: Server = {
+  checklist: (place, ref, type) => checklistOf('api/checklist', { ...place, ref, type }),
+  answerLine: (place, answer) => checklistOf('api/checklist/answer', { ...place, ...answer }),
   follow(place, heard) {
     return follow<{ phase?: unknown }>('api/events', (event) => {
       if (event && typeof event === 'object' && typeof event.phase === 'string') heard(event as unknown as TryState)
@@ -131,7 +142,6 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
   const [state, setState] = useState<TryState>(IDLE)
   const [chosen, setChosen] = useState<Change | null>(null)
   const [said, setSaid] = useState<string | null>(null)
-  const [note, setNote] = useState('')
   const [now, setNow] = useState(() => Date.now())
   const place = useMemo<Place | null>(() => (host.projectPath ? { project: host.projectPath, kehikko: host.kehikko } : null), [host.projectPath, host.kehikko])
 
@@ -149,7 +159,8 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
   /* Nothing picked, and the space works on a branch (2.166.0): that branch, unless the person chose a change it holds. */
   const branch = useMemo(() => (choice.kind === 'none' && host.spaceBranch ? branchTarget(host.spaceBranch, host.spaceName) : null), [choice.kind, host.spaceBranch, host.spaceName])
   const target: Change | null = choice.kind === 'one' ? choice.change : (chosen ?? branch)
-  const about = useAbout(host, target ?? state.change ?? null)
+  const showing = target ?? state.change ?? null
+  const about = useAbout(host, showing)
   const noTarget =
     choice.kind === 'several' ? 'Several pull or merge requests are picked: choose one below.' : 'Pick one pull or merge request on the kehikko first.'
 
@@ -269,6 +280,8 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
 
             {about ? <AboutPanel about={about} host={host} server={server} place={place} warm={`${state.sha ?? ''} ${state.warm.join(' ')}`} /> : null}
 
+            {place && showing && !showing.local ? <ChecklistPanel key={keyOf(showing)} change={showing} place={place} server={server} content={host.content} /> : null}
+
             {state.phase === 'failed' ? <Failed state={state} onFix={() => void act('api/report')} onTake={(at) => void act('api/fix', { at })} /> : null}
 
             {state.phase === 'running' && state.views.length > 0 ? (
@@ -299,32 +312,6 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
             {state.phase === 'needs-recipe' && state.draft && !state.found ? <DraftOffer draft={state.draft} onUse={(where, choice) => void act('api/accept', { where, ...(choice === null ? {} : { choice }) })} /> : null}
 
             {state.data && state.phase === 'running' ? <DataFiles state={state} place={place} server={server} onSaid={setSaid} /> : null}
-
-            {state.change ? (
-              <section className="flex flex-col gap-1" aria-label="Notes">
-                <label htmlFor="try-notes" className="text-xs text-muted-foreground">
-                  Notes while you test. They go to the pull or merge request as one comment only when you press Send.
-                </label>
-                <textarea id="try-notes" value={note} onChange={(event) => setNote(event.target.value)} rows={3} className="w-full rounded border bg-transparent p-2 text-sm" />
-                <div>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!note.trim()}
-                    onClick={() =>
-                      void (async () => {
-                        if (!place) return
-                        const why = await server.post('api/notes', { ...place, text: note })
-                        setSaid(why ?? 'Sent.')
-                        if (!why) setNote('')
-                      })()
-                    }
-                  >
-                    Send
-                  </Button>
-                </div>
-              </section>
-            ) : null}
 
             {state.log.length > 0 && !BUSY.includes(state.phase) ? (
               <details className="text-xs">

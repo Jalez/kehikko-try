@@ -1,10 +1,11 @@
 import { isAbsolute } from 'node:path'
 
 import { askHost, establishBuild, mintTicket, refuseTicket, type Reply, type Stream } from 'kehikot-module-protocol/serve'
-import { KEHIKKO_KEY, PRESS_PASS, manifestSchema, serviceDescriptor, type Manifest } from 'kehikot-module-protocol'
+import { checklistAnswerParams, KEHIKKO_KEY, PRESS_PASS, manifestSchema, serviceDescriptor, type Manifest } from 'kehikot-module-protocol'
 
 import { DECLARED, ID, VERSION } from './manifest.ts'
 import { changeSchema, proposalSchema, readTry, TRY_TOOLS, type Tool } from './server/door.ts'
+import { WIRE, answerLine, readChecklist, type ChecklistWire } from './server/checklist.ts'
 import { readHunks, type HunkChange } from './server/hunks.ts'
 import { realSystem, type System } from './server/system.ts'
 import { Tries, type QueueLines } from './server/tries.ts'
@@ -14,8 +15,8 @@ import { Tries, type QueueLines } from './server/tries.ts'
  * `run()` in serve.ts are the only things that touch a socket, which is what lets the tests call these directly.
  *
  * - `GET /api/state` and the stream `/api/events`: one kehikko's try, as `TryState`.
- * - `POST /api/try`, `/api/stop`, `/api/accept`, `/api/seen`, `/api/notes`: the person's presses, each with the
- *   page's ticket. No agent reaches them: the MCP door only reads.
+ * - `POST /api/try`, `/api/stop`, `/api/accept`, `/api/seen`, `/api/checklist/answer`: the person's presses, each with
+ *   the page's ticket. No agent reaches them: the MCP door only reads.
  * - When the last page of a kehikko goes (its stream closes), what runs for it is stopped.
  */
 
@@ -70,6 +71,7 @@ export async function reportTo(project: string, kehikko: string, text: string): 
 
 let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell, report: reportTo })
 let system: System = tries.options.system
+let wire: ChecklistWire = WIRE
 
 function tell(key: string): void {
   const state = tries.state(key)
@@ -81,6 +83,11 @@ export function useTries(made: Tries): void {
   tries = made
   system = made.options.system
   watchers.clear()
+}
+
+/** For tests: a checklist keeper of their own. */
+export function useChecklistWire(made: ChecklistWire): void {
+  wire = made
 }
 
 export function stopEverything(): void {
@@ -182,7 +189,7 @@ export async function answer(
     return ok({ ok: true, state: tries.state(Tries.key(place.project, place.kehikko)) })
   }
 
-  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report', '/api/hunks'].includes(path)) {
+  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/file', '/api/folder', '/api/report', '/api/hunks', '/api/checklist', '/api/checklist/answer'].includes(path)) {
     const refused = refuseTicket(ticket, TICKET)
     if (refused) return refused
     if (!body) return bad('That was not a request.')
@@ -243,20 +250,22 @@ export async function answer(
       tries.seen(key, body.moved === true)
       return ok({ ok: true })
     }
-    /* /api/notes: the person's Send. The words go to the change as one comment, through their own gh or glab. */
-    const state = tries.state(key)
-    const text = typeof body.text === 'string' ? body.text.trim() : ''
-    if (!state.change) return bad('Nothing is being tried, so there is no change to send notes to.')
-    if (!text) return bad('Write a note first.')
-    if (text.length > 20_000) return bad('A note is at most 20000 characters.')
-    const change = state.change
-    const argv =
-      change.tracker === 'github'
-        ? ['gh', 'pr', 'comment', String(change.number), '--repo', change.repo, '--body', text]
-        : ['glab', 'mr', 'note', String(change.number), '--repo', change.repo, '--message', text]
-    const sent = await system.run(argv, { cwd: place.project, env: system.env })
-    if (sent.code !== 0) return bad(`The note was not sent: ${(sent.err || sent.out).trim().split('\n').slice(-1)[0] ?? 'the command failed'}.`, 502)
-    return ok({ ok: true })
+    /*
+     * The person's standing checklist for the change shown (server/checklist.ts), and their answer to one line. The keeper
+     * records the answer as the person's on this server's word, so this is the one way to it: the page's ticket was
+     * checked above, and the MCP door has no tool that answers.
+     */
+    if (path === '/api/checklist') {
+      const { ref, type } = body
+      if (typeof ref !== 'string' || !ref || ref.length > 200 || (type !== 'pr' && type !== 'mr')) return bad('Say which pull or merge request.')
+      const got = await readChecklist(place, ref, type, wire)
+      return got.ok ? ok({ ok: true, checklist: got.said }) : bad(got.why, 502)
+    }
+    const answered = checklistAnswerParams.safeParse(body)
+    if (!answered.success) return bad('Say which line, and the answer: working, passed, failed, na, or null to take it back.')
+    const { project: _project, ...line } = answered.data
+    const got = await answerLine(place, line, wire)
+    return got.ok ? ok({ ok: true, checklist: got.said }) : bad(got.why, 409)
   }
 
   if (path.startsWith('/api/')) return bad('Not here.', 404)

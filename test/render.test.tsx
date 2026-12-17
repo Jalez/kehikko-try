@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 
 import { IDLE, type TryState } from '../engine/state.ts'
+import type { ChecklistSaid } from '../engine/checklist.ts'
 import { Screen, type Server } from '../src/app.tsx'
 import type { Host } from '../src/wire/use-kehikot.ts'
 
@@ -24,6 +25,7 @@ function makeHost(selection: string[], rows: unknown[], held: unknown[] = [], sp
     space: [],
     kehikko: 'main',
     trackerAt: null,
+    content: [],
     spaceBranch,
     spaceName: 'Auth',
     header: (items: unknown[]) => void headers.push(items),
@@ -34,6 +36,8 @@ function makeHost(selection: string[], rows: unknown[], held: unknown[] = [], sp
   return { host, headers, opened, calls, located }
 }
 
+const NO_LIST: ChecklistSaid = { source: 'kehikot.lists', standing: null, why: 'None is chosen.' }
+
 function makeServer(hunks: Record<string, unknown[]> | null = null) {
   const asked: Record<string, unknown>[] = []
   let heard: (state: TryState) => void = () => {}
@@ -41,6 +45,8 @@ function makeServer(hunks: Record<string, unknown[]> | null = null) {
   const server: Server = {
     follow: (_place, listener) => ((heard = listener), () => {}),
     post: async (path, body) => (posted.push({ path, body }), null),
+    checklist: async () => NO_LIST,
+    answerLine: async () => NO_LIST,
     hunks: async (_place, change) => (asked.push(change), hunks as never),
     file: async (_place, name) => (posted.push({ path: 'api/file', body: { name } }), { text: 'admin / s3cret', path: '/s/home/.app/admin.txt' }),
   }
@@ -196,7 +202,7 @@ describe('the page', () => {
     expect(posted.some((one) => one.path === 'api/report')).toBe(true)
   })
 
-  test('a draft is shown as text, a guess with its notes, kept for the person or written; notes go only on Send', async () => {
+  test('a draft is shown as text, a guess with its notes, kept for the person or written', async () => {
     const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
     const { server, posted, say } = makeServer()
     const page = render(<Screen host={host} server={server} />)
@@ -205,11 +211,7 @@ describe('the page', () => {
     await settle()
     expect(page.container.querySelector('b')).toBeNull()
     expect(page.getAllByText(/<b>x<\/b>/).length).toBeGreaterThan(0)
-    fireEvent.change(page.getByLabelText(/Notes while you test/), { target: { value: 'Looks good' } })
-    expect(posted.some((one) => one.path === 'api/notes')).toBe(false)
-    fireEvent.click(page.getByText('Send'))
-    await settle()
-    expect(posted.find((one) => one.path === 'api/notes')!.body.text).toBe('Looks good')
+    expect(page.queryByLabelText(/Notes while you test/)).toBeNull()
     expect(page.getByText('A compose file names services (db).')).toBeTruthy()
     expect(page.getByText('app: <b>x</b>')).toBeTruthy()
     fireEvent.click(page.getByText('Use this recipe'))
@@ -442,5 +444,102 @@ describe('the views a change concerns', () => {
     say(running)
     await settle()
     expect(opened.length).toBe(3)
+  })
+})
+
+describe('the person’s checklist beside the change', () => {
+  type Line = NonNullable<ChecklistSaid['standing']>['items'][number]
+  const line = (id: string, text: string, more: Partial<Line> = {}): Line => ({ id, text, state: null, byPerson: false, ...more })
+  const said = (...items: Line[]): ChecklistSaid => ({ source: 'kehikot.lists', standing: { id: 'prs', name: 'What a pull request owes', items }, why: '' })
+  const moved = (source: string, at: string) => ({ source, epic: null, at: `2026-12-17T00:00:${at}.000Z` })
+
+  /** A keeper of one list: what it was asked and what was answered to it. */
+  function keeper(first: ChecklistSaid | string, after: ChecklistSaid | string = first) {
+    const reads: unknown[] = []
+    const answers: unknown[] = []
+    const server: Server = { ...makeServer().server, checklist: async (_place, ref, type) => (reads.push([ref, type]), first), answerLine: async (_place, answer) => (answers.push(answer), after) }
+    return { server, reads, answers }
+  }
+  const panel = (page: ReturnType<typeof render>) => page.container.querySelector('[data-checklist]')!
+
+  test('each line with its state in words, who said it and the note, all as text', async () => {
+    const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
+    const { server, reads } = keeper(said(line('a', '<b>Tests</b> cover it', { state: 'failed', by: 'Ann’s agent', note: '[log](https://x.test)' }), line('b', 'Docs', { state: 'blocked' }), line('c', 'Small')))
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    expect(reads).toEqual([['gh#7', 'pr']])
+    expect(panel(page).querySelector('b, a')).toBeNull()
+    expect([...panel(page).querySelectorAll('[data-line]')].map((one) => [one.querySelector('p')!.textContent, one.querySelector('[data-line-state]')!.textContent])).toEqual([
+      ['<b>Tests</b> cover it', 'Failed · Ann’s agent: [log](https://x.test)'],
+      ['Docs', 'Blocked'],
+      ['Small', 'Not answered'],
+    ])
+    expect(panel(page).querySelector('[data-checklist-count]')!.textContent).toBe('1 of 3 answered, 1 failed')
+  })
+
+  test('a press answers the line, with the note when one was written, and draws what came back', async () => {
+    const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
+    const { server, answers } = keeper(said(line('a', 'Tests')), said(line('a', 'Tests', { state: 'failed', byPerson: true, by: 'pressed in Try it', note: 'blank page' })))
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    expect(answers).toEqual([])
+    fireEvent.click(page.getByLabelText('Note'))
+    fireEvent.change(page.getByLabelText('Note: Tests'), { target: { value: ' blank page ' } })
+    expect(answers).toEqual([])
+    fireEvent.click(page.getByLabelText('Failed'))
+    await settle()
+    expect(answers).toEqual([{ ref: 'gh#7', type: 'pr', checklist: 'prs', item: 'a', state: 'failed', note: 'blank page' }])
+    expect(panel(page).querySelector('[data-line-state]')!.textContent).toBe('Failed · pressed in Try it: blank page')
+    expect(page.getByLabelText('Failed').getAttribute('aria-pressed')).toBe('true')
+    expect(page.queryByLabelText('Note: Tests')).toBeNull()
+    fireEvent.click(page.getByLabelText('Failed'))
+    await settle()
+    expect(answers.at(-1)).toEqual({ ref: 'gh#7', type: 'pr', checklist: 'prs', item: 'a', state: null })
+  })
+
+  test('a refused answer says why, keeps the list and keeps the note that was written', async () => {
+    const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
+    const { server } = keeper(said(line('a', 'Tests')), 'That is no longer the checklist.')
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    fireEvent.click(page.getByLabelText('Note'))
+    fireEvent.change(page.getByLabelText('Note: Tests'), { target: { value: 'mine' } })
+    fireEvent.click(page.getByLabelText('Passed'))
+    await settle()
+    expect(panel(page).querySelector('[role=alert]')!.textContent).toBe('Not answered: That is no longer the checklist.')
+    expect(panel(page).querySelector('[data-line-state]')!.textContent).toBe('Not answered')
+    expect((page.getByLabelText('Note: Tests') as HTMLInputElement).value).toBe('mine')
+  })
+
+  test('none chosen: the keeper’s one line, and no list of our own', async () => {
+    const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
+    const page = render(<Screen host={host} server={keeper({ source: 'kehikot.lists', standing: null, why: 'None is chosen. Make one in Lists.' }).server} />)
+    await settle()
+    expect(panel(page).textContent).toBe('None is chosen. Make one in Lists.')
+    expect(panel(page).querySelector('button')).toBeNull()
+  })
+
+  test('read again when its keeper says it moved, once, and not when another module does', async () => {
+    const { host } = makeHost(['gh#7'], [row('gh#7', 7)])
+    const { server, reads } = keeper(said(line('a', 'Tests')))
+    const page = render(<Screen host={{ ...host, content: [moved('kehikot.lists', '01')] }} server={server} />)
+    await settle()
+    expect(reads.length).toBe(1)
+    page.rerender(<Screen host={{ ...host, content: [moved('kehikot.lists', '01'), moved('kehikot.notes', '02')] }} server={server} />)
+    await settle()
+    expect(reads.length).toBe(1)
+    page.rerender(<Screen host={{ ...host, content: [moved('kehikot.lists', '03'), moved('kehikot.notes', '02')] }} server={server} />)
+    await settle()
+    await settle()
+    expect(reads.length).toBe(2)
+  })
+
+  test('a branch with no pull request has no checklist', async () => {
+    const { host } = makeHost([], [], [], 'space/auth')
+    const { server, reads } = keeper(said(line('a', 'Tests')))
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    expect(panel(page)).toBeNull()
+    expect(reads).toEqual([])
   })
 })

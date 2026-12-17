@@ -11,7 +11,7 @@ describe('the manifest', () => {
   test('asks only for what it calls; follows the selection and the tracker', () => {
     expect(DECLARED.id).toBe(ID)
     expect(DECLARED.declares?.uses).toEqual(['trackers:read', 'address:open', 'services:read', 'agents:message', 'location:set'])
-    expect(DECLARED.reacts).toEqual(['selection', 'tracker'])
+    expect(DECLARED.reacts).toEqual(['selection', 'tracker', 'content'])
   })
 })
 
@@ -33,7 +33,7 @@ describe('the doors', () => {
   })
 
   test('every write needs the page’s ticket', async () => {
-    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report', '/api/hunks']) {
+    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/checklist', '/api/checklist/answer', '/api/file', '/api/folder', '/api/report', '/api/hunks']) {
       const reply = await answer('POST', path, new URLSearchParams(), { project: '/p/app' }, null)
       expect(reply!.status).toBe(403)
     }
