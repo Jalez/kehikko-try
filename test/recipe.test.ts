@@ -105,4 +105,12 @@ describe('planning a run', () => {
     expect(viewsAt(bare, host, { 'within.web': 5282 })).toEqual([{ name: 'App', url: 'http://127.0.0.1:5282/' }])
     expect(viewsAt(host, null, { web: 5300 })).toEqual([{ name: 'App', url: 'http://127.0.0.1:5300/' }])
   })
+
+  test('viewsAt keeps the files a view concerns (protocol 2.189.0)', () => {
+    const named = tryRecipeSchema.parse({ ...host, views: [{ name: 'App', process: 'web' }, { name: 'Inbox', process: 'web', path: '/?inbox', paths: ['server/inbox/**'] }] })
+    expect(viewsAt(named, null, { web: 5300 })).toEqual([
+      { name: 'App', url: 'http://127.0.0.1:5300/' },
+      { name: 'Inbox', url: 'http://127.0.0.1:5300/?inbox', paths: ['server/inbox/**'] },
+    ])
+  })
 })

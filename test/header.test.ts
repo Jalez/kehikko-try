@@ -58,4 +58,13 @@ describe('the header', () => {
     expect(typeof pressed('views', 'view-5', state)).toBe('string')
     expect(typeof pressed('nope', undefined, state)).toBe('string')
   })
+
+  test('Open views lists only the views the change concerns, and a press of another is refused', () => {
+    const state = { ...IDLE, change, phase: 'running' as const, views }
+    const items = headerItems({ state, target: change, noTarget: '', concerned: [1] })
+    expect(items.find((one) => one.id === 'views')).toMatchObject({ options: [{ id: 'view-1', label: 'Page alone' }] })
+    expect(pressed('views', 'view-1', state, [1])).toEqual({ act: 'view', at: 1 })
+    expect(typeof pressed('views', 'view-0', state, [1])).toBe('string')
+  })
 })
+

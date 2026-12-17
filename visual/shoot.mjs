@@ -28,7 +28,7 @@ async function answer(route) {
 
 const SIZES = [380, 280, 200]
 const THEMES = ['light', 'dark']
-const CASES = ['idle', 'several', 'none', 'branch', 'installing', 'first', 'running', 'moved', 'draft', 'question', 'found', 'failed']
+const CASES = ['idle', 'several', 'none', 'branch', 'installing', 'first', 'running', 'concerned', 'moved', 'draft', 'question', 'found', 'failed']
 
 const browser = await chromium.launch()
 const wrong = []
@@ -56,6 +56,12 @@ try {
         for (const one of cut) {
           if (!one.ellipsis) wrong.push(`${name} ${theme} ${width}: a change's words are not cut with an ellipsis`)
           if (!one.tip) wrong.push(`${name} ${theme} ${width}: a change has no whole-title tooltip`)
+        }
+        /* The views a change concerns: each one's reason wraps whole under its button, and the section is what is shown. */
+        if (name === 'concerned') {
+          const reasons = await page.evaluate(() => [...document.querySelectorAll('[data-view-why]')].map((line) => line.scrollWidth <= line.clientWidth))
+          if (reasons.length === 0 || reasons.some((fits) => !fits)) wrong.push(`${name} ${theme} ${width}: a view's reason is missing or wider than the page`)
+          await page.locator('[aria-label="Views"]').scrollIntoViewIfNeeded()
         }
         for (const error of errors) wrong.push(`${name} ${theme} ${width}: ${error}`)
         await page.screenshot({ path: join(shots, `${name}-${theme}-${width}.png`) })

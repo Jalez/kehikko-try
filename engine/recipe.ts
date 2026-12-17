@@ -123,6 +123,8 @@ export function envOf(
 export interface OpenView {
   name: string
   url: string
+  /** The files it shows the work of (protocol 2.189.0); absent: every change. */
+  paths?: string[]
 }
 
 /** The views of a run: the change's own, else the app's it is seen inside, at the ports given. */
@@ -130,6 +132,7 @@ export function viewsAt(recipe: TryRecipe, within: TryRecipe | null, ports: Read
   const views: TryView[] = recipe.views.length > 0 || !within ? viewsOf(recipe) : viewsOf(within).map((view) => ({ ...view, process: `${TRY_WITHIN_PREFIX}${view.process}` }))
   return views.flatMap((view) => {
     const port = Object.hasOwn(ports, view.process) ? ports[view.process] : undefined
-    return port === undefined ? [] : [{ name: view.name, url: `http://127.0.0.1:${port}${view.path}` }]
+    if (port === undefined) return []
+    return [{ name: view.name, url: `http://127.0.0.1:${port}${view.path}`, ...(view.paths?.length ? { paths: view.paths } : {}) }]
   })
 }

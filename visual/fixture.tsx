@@ -17,6 +17,7 @@ import type { Host } from '../src/wire/use-kehikot.ts'
  *   ?case=first       the first try of a repository: no history, so the step count.
  *   ?case=running     running on three views, with notes and what it printed.
  *   ?case=moved       running, and the head moved: New commits.
+ *   ?case=concerned   running, with only the views the change touches open, each with the file that touches it.
  *   ?case=draft       no recipe: the guess to accept, with what else the repository says.
  *   ?case=question    no recipe, several apps: the one question, a choice per app.
  *   ?case=found       a recipe written after the press: press Try again.
@@ -133,6 +134,20 @@ const STATES: Record<string, TryState> = {
   },
   running: { ...IDLE, change, phase: 'running', since: now, sha: 'a'.repeat(40), views, log, warm: ['try-gh-91', 'try-gh-90'], data: '/tmp/kehikot-try/…/scratch', files: [{ name: 'Admin credentials', path: '/tmp/kehikot-try/…/scratch/home/.app/admin.txt' }] },
   moved: { ...IDLE, change, phase: 'running', since: now, sha: 'a'.repeat(40), views, moved: true, log },
+  concerned: {
+    ...IDLE,
+    change,
+    phase: 'running',
+    since: now,
+    sha: 'a'.repeat(40),
+    log,
+    views: [
+      { name: 'App', url: 'http://127.0.0.1:5281/' },
+      { name: 'Compat names', url: 'http://127.0.0.1:5281/#compat', paths: ['packages/**'] },
+      { name: 'Settings', url: 'http://127.0.0.1:5281/#settings', paths: ['src/settings/**'] },
+      { name: 'Billing and invoices', url: 'http://127.0.0.1:5281/#billing', paths: ['src/billing/**'] },
+    ],
+  },
   draft: {
     ...IDLE,
     change,

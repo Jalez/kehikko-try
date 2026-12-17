@@ -394,3 +394,53 @@ describe('the About panel', () => {
     expect(page.container.querySelector('[data-about]')).toBeNull()
   })
 })
+
+describe('the views a change concerns', () => {
+  const withFiles = (paths: string[], filesClipped = false) => ({
+    ...row('gh#7', 7),
+    detail: { body: '', bodyClipped: false, files: paths.map((path) => ({ path })), filesClipped, readAt: '2026-12-10T00:00:00Z' },
+  })
+  const views = [
+    { name: 'App', url: 'http://127.0.0.1:5281/' },
+    { name: 'Inbox', url: 'http://127.0.0.1:5281/?inbox', paths: ['server/inbox/**'] },
+    { name: 'Settings', url: 'http://127.0.0.1:5281/?settings', paths: ['src/settings/**'] },
+  ]
+  const running = { ...IDLE, phase: 'running' as const, since: 5, change: row('gh#7', 7) as never, sha: 'a'.repeat(40), views }
+
+  test('only the views the change touches open, each says why, and the rest are named as text', async () => {
+    const { host, opened, headers } = makeHost(['gh#7'], [withFiles(['<b>x</b>.md', 'server/inbox/a.ts'])])
+    const { server, say } = makeServer()
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    say(running)
+    await settle()
+    expect(opened).toEqual(['view-0 http://127.0.0.1:5281/', 'view-1 http://127.0.0.1:5281/?inbox'])
+    const list = page.container.querySelector('[aria-label="Views"]')!
+    expect(list.textContent).toContain('server/inbox/a.ts changes it')
+    expect(list.textContent).toContain('Not opened: Settings. This change touches none of its files.')
+    expect(page.queryByText('Open Settings')).toBeNull()
+    const menu = (headers.at(-1) as { id: string; options?: { id: string }[] }[]).find((one) => one.id === 'views')!
+    expect(menu.options!.map((one) => one.id)).toEqual(['view-0', 'view-1'])
+  })
+
+  test('no view matches: every view opens, and the page says why', async () => {
+    const { host, opened } = makeHost(['gh#7'], [withFiles(['README.md'])])
+    const { server, say } = makeServer()
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    say({ ...running, views: views.slice(1) })
+    await settle()
+    expect(opened.length).toBe(2)
+    expect(page.getByText('No view names a file this change touches, so every view opens.')).toBeTruthy()
+  })
+
+  test('files clipped: every view opens', async () => {
+    const { host, opened } = makeHost(['gh#7'], [withFiles(['server/inbox/a.ts'], true)])
+    const { server, say } = makeServer()
+    render(<Screen host={host} server={server} />)
+    await settle()
+    say(running)
+    await settle()
+    expect(opened.length).toBe(3)
+  })
+})
