@@ -543,3 +543,114 @@ describe('the person’s checklist beside the change', () => {
     expect(reads).toEqual([])
   })
 })
+
+describe('what to look at before Try', () => {
+  const SHOT = (n: number) => `https://github.com/user-attachments/assets/${String(n).repeat(8)}-1111-1111-1111-111111111111`
+  const RUN = 'https://github.com/Jalez/app/actions/runs/500'
+  const shown = (detail: Record<string, unknown>) => ({ ...row('gh#7', 7), detail: { body: '', bodyClipped: false, files: [], readAt: '2026-12-10T00:00:00Z', ...detail } })
+  const withImages = (rows: unknown[], image: (url: string) => unknown) => {
+    const made = makeHost(['gh#7'], rows)
+    const asked: unknown[] = []
+    const { request } = made.host
+    const host = { ...made.host, request: (async (method: string, params: { url: string }) => {
+      if (method !== 'tracker.image') return request(method as never, params as never)
+      asked.push(params)
+      return image(params.url)
+    }) as never } as Host
+    return { ...made, host, asked }
+  }
+  const PNG = { outcome: 'image', mime: 'image/png', base64: 'iVBORw0KGgo=' }
+
+  test('the offer says it first; the preview and CI’s pictures open through the host, only on a press', async () => {
+    const { host, opened } = makeHost(['gh#7'], [shown({ checks: [{ name: 'shots', state: 'success', url: `${RUN}/job/1` }, { name: 'deploy', state: 'success', url: 'https://app-pr-7.pages.dev' }] })])
+    const page = render(<Screen host={host} server={makeServer().server} />)
+    await settle()
+    expect(page.getByText('Look first: a preview and pictures from CI. Or press Try to run it.')).toBeTruthy()
+    const look = page.container.querySelector('[data-look]')!
+    expect(look.compareDocumentPosition(page.container.querySelector('[data-about]')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(look.querySelector('a, img')).toBeNull()
+    expect(look.textContent).toContain('app-pr-7.pages.dev')
+    expect(opened).toEqual([])
+    expect(page.getByRole('button', { name: 'Open CI run: CI took pictures in 1 job: shots' })).toBeTruthy()
+    fireEvent.click(page.getByText('Open preview'))
+    fireEvent.click(page.getByText('Open CI run'))
+    await settle()
+    expect(opened).toEqual(['preview-0 https://app-pr-7.pages.dev', `ci-0 ${RUN}#artifacts`])
+  })
+
+  test('pictures are fetched by the host, only when pressed, six at a time, and one press makes one large', async () => {
+    const body = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => `![shot ${n}](${SHOT(n)})`).join('\n')
+    const { host, asked } = withImages([shown({ body })], () => PNG)
+    const page = render(<Screen host={host} server={makeServer().server} />)
+    await settle()
+    expect(asked).toEqual([])
+    expect(page.container.querySelector('img')).toBeNull()
+    fireEvent.click(page.getByText('Show 6 of 8'))
+    await settle()
+    expect(asked).toEqual([1, 2, 3, 4, 5, 6].map((n) => ({ ref: 'gh#7', url: SHOT(n) })))
+    const images = [...page.container.querySelectorAll('img')]
+    expect(images.map((one) => one.alt)).toEqual([1, 2, 3, 4, 5, 6].map((n) => `shot ${n}`))
+    expect(images.every((one) => one.src.startsWith('blob:'))).toBe(true)
+    fireEvent.click(page.getByText('Show 2 more'))
+    await settle()
+    expect(asked.length).toBe(8)
+    const first = page.container.querySelector('[data-picture]')!
+    expect(first.getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(first)
+    expect(page.container.querySelector('[data-picture]')!.getAttribute('aria-pressed')).toBe('true')
+  })
+
+  test('the tracker read again: pictures shown stay, none is fetched again, and a new one waits for a press', async () => {
+    const rows = [shown({ body: `![one](${SHOT(1)})` })]
+    const { host, asked } = withImages(rows, () => PNG)
+    const server = makeServer().server
+    const page = render(<Screen host={host} server={server} />)
+    await settle()
+    fireEvent.click(page.getByText('Show'))
+    await settle()
+    rows[0] = shown({ body: `![two](${SHOT(2)}) ![one](${SHOT(1)})` })
+    page.rerender(<Screen host={{ ...host, trackerAt: '2026-12-11T00:00:00Z' }} server={server} />)
+    await settle()
+    expect(asked.length).toBe(1)
+    expect([...page.container.querySelectorAll('img')].map((one) => one.alt)).toEqual(['one'])
+    expect(page.getByText('Show 1 more')).toBeTruthy()
+  })
+
+  test('a picture that cannot be shown says why, and the others still show', async () => {
+    const body = [1, 2, 3].map((n) => `![shot ${n}](${SHOT(n)})`).join('\n')
+    const { host } = withImages([shown({ body })], (url) => {
+      if (url === SHOT(1)) return { outcome: 'declined', why: 'size' }
+      if (url === SHOT(2)) throw new Error('unknown method')
+      return PNG
+    })
+    const page = render(<Screen host={host} server={makeServer().server} />)
+    await settle()
+    fireEvent.click(page.getByText('Show'))
+    await settle()
+    expect(page.getByText('shot 1: it is too large to show.')).toBeTruthy()
+    expect(page.getByText('shot 2: Kehikot did not fetch it.')).toBeTruthy()
+    expect(page.container.querySelectorAll('img').length).toBe(1)
+  })
+
+  test('another change picked while pictures are on their way: the rest is not fetched', async () => {
+    let free: (value: unknown) => void = () => {}
+    const body = [1, 2, 3].map((n) => `![shot ${n}](${SHOT(n)})`).join('\n')
+    const { host, asked } = withImages([shown({ body })], () => new Promise((done) => (free = done)))
+    const page = render(<Screen host={host} server={makeServer().server} />)
+    await settle()
+    fireEvent.click(page.getByText('Show'))
+    await settle()
+    page.unmount()
+    free(PNG)
+    await settle()
+    expect(asked.length).toBe(1)
+  })
+
+  test('nothing to look at: no panel, and the line is as it was', async () => {
+    const { host } = makeHost(['gh#7'], [shown({ body: 'words' })])
+    const page = render(<Screen host={host} server={makeServer().server} />)
+    await settle()
+    expect(page.container.querySelector('[data-look]')).toBeNull()
+    expect(page.getByText(/then press Try/)).toBeTruthy()
+  })
+})

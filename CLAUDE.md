@@ -21,6 +21,7 @@ is how THIS repository is built, and the rules a change here keeps.
 | `server/tries.ts` | The engine: one try per kehikko, warm worktrees per repository, installs, leases, readiness. |
 | `server/system.ts` | The one file that touches the computer. Tests replace it. |
 | `server/hunks.ts` | A change's hunks, read from its warm worktree ONLY when that is at the change's head (`/api/hunks`). Never fetches, checks out or installs for it. |
+| `engine/evidence.ts`, `src/look.tsx` | What there is to look at before Try, from the same `detail` as About: pictures in its text, a deployed preview (known hosts, from checks and automated accounts' comments only), CI runs whose jobs take pictures. Pure, and its panel. A picture is fetched (`tracker.image`) and an address opened (`address.open`) only on the person's press. |
 | `server/checklist.ts`, `engine/checklist.ts`, `src/checklist.tsx` | The person's standing checklist for the change shown, through `checklist.holder`'s `forRef` (protocol 2.190.0): read, answered, its words, and its panel. Nothing of it is kept here. |
 | `server/door.ts` | `read_try`, which reads, and `propose_recipe`, which keeps an agent's recipe as a proposal the person takes. |
 | `src/header.ts`, `src/app.tsx` | The header (Try, Stop, Refresh, Open views) and the page. `Screen` renders from a plain `Host` and `Server`. |

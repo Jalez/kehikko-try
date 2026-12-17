@@ -25,6 +25,7 @@ import type { Host } from '../src/wire/use-kehikot.ts'
  *   ?case=failed      a process stopped on its own, with the fix its lines point to.
  *   ?case=checklist   the person's standing checklist beside the change: every state, a long line, a note being written.
  *   ?case=no-list     no standing checklist chosen: one line with how to make one.
+ *   ?case=look        what to look at before Try: pictures shown, one refused, a preview and two CI runs.
  *   ?theme=dark       the `dark` class on <html>.
  */
 const params = new URLSearchParams(location.search)
@@ -82,6 +83,36 @@ const HUNKS = {
     { oldStart: 140, oldLines: 1, newStart: 0, newLines: 0 },
   ],
   'packages/kehikot-module-protocol-compat/src/environment-names.ts': [{ oldStart: 1, oldLines: 2, newStart: 1, newLines: 30 }],
+}
+/* What to look at first: pictures in the description and a comment, a deployed preview, and the runs that took pictures. */
+const SHOT = (n: number) => `https://github.com/user-attachments/assets/${String(n).repeat(8)}-1111-1111-1111-111111111111`
+const RUN = 'https://github.com/Jalez/kehikko/actions/runs'
+const LOOK = {
+  ...ONE,
+  detail: {
+    ...ONE.detail,
+    body: [ONE.detail.body, ...[1, 2, 3, 4, 5, 6, 7].map((n) => `![The header at ${n}00 pixels, with every menu folded](${SHOT(n)})`)].join('\n'),
+    comments: [
+      { id: '1', kind: 'comment', at: '2026-12-10T00:00:00Z', login: 'deploys', bot: true, body: 'Ready: https://kehikko-git-remove-the-retired-roadmap-home-jalez.vercel.app', bodyClipped: false },
+      { id: '2', kind: 'comment', at: '2026-12-10T00:00:00Z', login: 'Jalez', bot: false, body: `![After](${SHOT(8)})`, bodyClipped: false },
+    ],
+    checks: [
+      ...['header-shots', 'waiting-shots', 'ui-states'].map((name, i) => ({ name: `visual / ${name}`, state: i === 2 ? 'failed' : 'success', url: `${RUN}/500/job/${i}` })),
+      { name: 'primary-agent-in-every-container-shots', state: 'running', url: `${RUN}/501/job/1` },
+    ],
+  },
+}
+/* A picture as the host answers one, drawn here: a page with a header, as wide as a phone or a window. The second is refused. */
+const picture = (url: string) => {
+  const n = Number(url.match(/assets\/(\d)/)![1])
+  if (n === 2) return { outcome: 'declined', why: 'size' }
+  const canvas = Object.assign(document.createElement('canvas'), { width: n % 2 ? 900 : 380, height: 560 })
+  const draw = canvas.getContext('2d')!
+  for (const [fill, ...at] of [['#f4f4f5', 0, 0, canvas.width, 560], ['#334155', 0, 0, canvas.width, 60], [`hsl(${n * 45} 60% 55%)`, 30, 100, canvas.width - 60, 200], ['#cbd5e1', 30, 330, canvas.width - 160, 30]] as const) {
+    draw.fillStyle = fill
+    draw.fillRect(...(at as [number, number, number, number]))
+  }
+  return { outcome: 'image', mime: 'image/png', base64: canvas.toDataURL('image/png').split(',')[1] }
 }
 const TWO = row(90, 'Switching project no longer silences the other projects, and the Inbox keeps every project’s dots while you are away')
 const change = ONE as unknown as NonNullable<TryState['change']>
@@ -192,7 +223,7 @@ const host = {
   spaceBranch: which === 'branch' ? 'space/try-it-slots' : null,
   spaceName: 'Try it',
   header: () => {},
-  request: async (_method: string, params: { refs?: string[] }) => ({ rows: params.refs ? [ONE, TWO].filter((one) => params.refs!.includes(one.ref)) : [ONE, TWO], sources: [], at: '2026-12-10T00:00:00Z' }),
+  request: async (method: string, params: { refs?: string[]; url?: string }) => method === 'tracker.image' ? picture(params.url!) : ({ rows: params.refs ? [which === 'look' ? LOOK : ONE, TWO].filter((one) => params.refs!.includes(one.ref)) : [ONE, TWO], sources: [], at: '2026-12-10T00:00:00Z' }),
   openAddress: async () => ({ outcome: 'shown', why: '' }),
   locate: async () => ({ outcome: 'taken', why: '' }),
 } as unknown as Host

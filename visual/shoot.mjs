@@ -28,7 +28,7 @@ async function answer(route) {
 
 const SIZES = [380, 280, 200]
 const THEMES = ['light', 'dark']
-const CASES = ['idle', 'several', 'none', 'branch', 'installing', 'first', 'running', 'concerned', 'moved', 'draft', 'question', 'found', 'failed', 'checklist', 'no-list']
+const CASES = ['idle', 'several', 'none', 'branch', 'installing', 'first', 'running', 'concerned', 'moved', 'draft', 'question', 'found', 'failed', 'checklist', 'no-list', 'look']
 
 const browser = await chromium.launch()
 const wrong = []
@@ -69,6 +69,19 @@ try {
           const over = await page.evaluate(() => [...document.querySelectorAll('[data-checklist], [data-checklist] *')].some((one) => one.tagName !== 'INPUT' && one.getBoundingClientRect().right > window.innerWidth))
           if (over) wrong.push(`${name} ${theme} ${width}: part of the checklist is past the edge`)
           const panel = page.locator('[data-checklist]')
+          await page.setViewportSize({ width, height: Math.ceil((await panel.boundingBox()).height) + 40 })
+          await panel.scrollIntoViewIfNeeded()
+        }
+        /* What to look at first: before its press there is no picture; after it every one fits, whole or large, and no press is cut. */
+        if (name === 'look') {
+          if (await page.locator('img').count()) wrong.push(`${name} ${theme} ${width}: a picture is there before its press`)
+          const panel = page.locator('[data-look]')
+          await page.screenshot({ path: join(shots, `${name}-before-${theme}-${width}.png`) })
+          await page.getByText('Show 6 of 8').click()
+          await page.waitForFunction(() => document.querySelectorAll('[data-look] img').length === 5)
+          await page.locator('[data-picture]').first().click()
+          const over = await page.evaluate(() => [...document.querySelectorAll('[data-look], [data-look] *')].filter((one) => one.getBoundingClientRect().right > window.innerWidth || (one.tagName === 'BUTTON' && !one.matches('[data-picture]') && one.scrollWidth > one.clientWidth)).length)
+          if (over) wrong.push(`${name} ${theme} ${width}: ${over} parts of what to look at are cut or past the edge`)
           await page.setViewportSize({ width, height: Math.ceil((await panel.boundingBox()).height) + 40 })
           await panel.scrollIntoViewIfNeeded()
         }

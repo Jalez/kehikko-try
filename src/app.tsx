@@ -6,6 +6,7 @@ import { Cover, coverFor, useServerStanding } from 'kehikot-module-protocol/clie
 
 import { branchTarget, changeOf, keyOf, moved, pickOf, type Change, type Choice } from '../engine/refs.ts'
 import { TOP_LEVEL, aboutOf, foldBody, foldCommits, type About, type AboutCommit } from '../engine/about.ts'
+import { evidenceOf, lookSaid } from '../engine/evidence.ts'
 import { fileLocation, hunkLocation, hunkSaid, locateSaid, type Hunk, type LocateAnswer } from '../engine/locations.ts'
 import { recipeText, type Draft } from '../engine/recipe.ts'
 import { concernSaid, viewsConcerned } from '../engine/concerned.ts'
@@ -16,6 +17,7 @@ import { Button } from '@/components/ui/button'
 import { headerItems, pressed } from '@/header'
 import { useKehikot, type Host } from '@/wire/use-kehikot'
 import { Starting } from '@/starting'
+import { LookPanel } from '@/look'
 import { ChecklistPanel, type ChecklistServer } from '@/checklist'
 import type { ChecklistSaid } from '../engine/checklist.ts'
 
@@ -102,11 +104,11 @@ function useChoice(host: Host): { choice: Choice; rows: readonly TrackerRow[] } 
 }
 
 /**
- * The change shown in About, with its detail (`detail: 'detail'`, one ref): read when the change or the tracker
- * reading moves (`trackerAt`), never on a timer. A detail the host has not read yet comes back without it and a read
+ * The change shown, with its detail (`detail: 'detail'`, one ref), for About and for what there is to look at: read
+ * when the change or the tracker reading moves (`trackerAt`), never on a timer. A detail the host has not read yet comes back without it and a read
  * is started; `trackerAt` moves when it lands.
  */
-function useAbout(host: Host, change: Change | null): About | null {
+function useDetail(host: Host, change: Change | null): TrackerRow | null {
   const [row, setRow] = useState<TrackerRow | null>(null)
   const { request, trackerAt, projectPath } = host
   const ref = change && !change.local ? change.ref : null
@@ -125,7 +127,7 @@ function useAbout(host: Host, change: Change | null): About | null {
       current = false
     }
   }, [request, ref, trackerAt, projectPath])
-  return useMemo(() => (row && ref && row.ref === ref ? aboutOf(row) : null), [row, ref])
+  return row && ref && row.ref === ref ? row : null
 }
 
 export function App() {
@@ -160,7 +162,9 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
   const branch = useMemo(() => (choice.kind === 'none' && host.spaceBranch ? branchTarget(host.spaceBranch, host.spaceName) : null), [choice.kind, host.spaceBranch, host.spaceName])
   const target: Change | null = choice.kind === 'one' ? choice.change : (chosen ?? branch)
   const showing = target ?? state.change ?? null
-  const about = useAbout(host, showing)
+  const detailed = useDetail(host, showing)
+  const about = useMemo(() => aboutOf(detailed), [detailed])
+  const evidence = useMemo(() => evidenceOf(detailed), [detailed])
   const noTarget =
     choice.kind === 'several' ? 'Several pull or merge requests are picked: choose one below.' : 'Pick one pull or merge request on the kehikko first.'
 
@@ -265,7 +269,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
               {state.change ? <p className="font-medium break-words">{changeSaid(state.change)}</p> : null}
               <p className="text-muted-foreground break-words">
                 {stateSaid(state, now) ? `${stateSaid(state, now)}. ` : ''}
-                {lineSaid(state)}
+                {state.phase === 'idle' && evidence ? lookSaid(evidence) : lineSaid(state)}
               </p>
               {said ? (
                 <p role="alert" className="text-destructive break-words">
@@ -277,6 +281,8 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
             <Starting state={state} now={now} />
 
             <Offer choice={choice} chosen={chosen} branch={branch} onChoose={setChosen} />
+
+            {about && evidence ? <LookPanel key={about.ref} evidence={evidence} changeRef={about.ref} title={about.title} host={host} /> : null}
 
             {about ? <AboutPanel about={about} host={host} server={server} place={place} warm={`${state.sha ?? ''} ${state.warm.join(' ')}`} /> : null}
 

@@ -31,6 +31,10 @@ module shows pages.
   scratch) when a third is tried. Nothing runs on a timer: a run stops on Stop, on a switch, and when the last page of
   its kehikko goes.
 - **New commits** say so beside Refresh; nothing restarts on its own.
+- **Look first.** Pictures in the change's description and comments, a preview a service deployed for it (Vercel, Netlify,
+  Cloudflare and the like) and the CI runs that took pictures are offered before Try. They come from the tracker reading the
+  host already has. A picture is fetched by the host only when you press Show, six at a time; a preview or a CI run opens
+  through the host. CI's pictures are counted by job, since the reading does not list them.
 - **Your checklist beside the change.** The standing checklist you chose for pull or merge requests, from the module that keeps
   your checklists. Press working, passed, failed or not applicable on a line, with a short note if you like; press again to take
   it back. The answers are kept by that module, as yours. Try it keeps nothing of it. With none chosen, one line says how.
