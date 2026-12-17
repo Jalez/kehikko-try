@@ -41,6 +41,8 @@ export interface System {
   exists(path: string): boolean
   /** Where the link at `path` leads when that is outside the folder `root`, there or not. Null when it stays inside, or is no link. */
   leadsOut(path: string, root: string): string | null
+  /** The path with every link on the way to it followed; null when nothing is there. */
+  real(path: string): string | null
   folder(path: string): void
   remove(path: string): void
   /**
@@ -141,6 +143,13 @@ export function realSystem(): System {
         /* nothing is there: where it says */
       }
       return to.startsWith(realpathSync(root) + sep) ? null : to
+    },
+    real(path) {
+      try {
+        return realpathSync(path)
+      } catch {
+        return null
+      }
     },
     folder(path) {
       mkdirSync(path, { recursive: true })

@@ -18,6 +18,7 @@ import { Tries, type QueueLines } from './server/tries.ts'
  * - `POST /api/try`, `/api/stop`, `/api/accept`, `/api/seen`, `/api/checklist/answer`: the person's presses, each with
  *   the page's ticket. No agent reaches them: the MCP door only reads.
  * - `POST /api/pick`: what is picked, which only gets its head fetched (`server/ahead.ts`).
+ * - `POST /api/reread`: the host's tracker reading moved. What it says is asked of the host here, never taken from the page.
  * - When the last page of a kehikko goes (its stream closes), what runs for it is stopped.
  */
 
@@ -70,9 +71,20 @@ export async function reportTo(project: string, kehikko: string, text: string): 
   return said.outcome === 'sent' ? { sent: true, why: '' } : { sent: false, why: said.why || 'Kehikot did not send it.' }
 }
 
-let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell, report: reportTo, said: (line) => console.log(`${new Date().toISOString()} ${line}`) })
+/** What the host's one tracker reading says of these refs now; null when the host does not answer. Nothing is fetched for it. */
+async function readingOf(project: string, refs: readonly string[]): Promise<unknown> {
+  const read = await askHost('tracker.get', { refs: [...refs] }, { module: ID, project })
+  return read.ok ? read.data : null
+}
+
+let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell, told: tellProject, reading: readingOf, report: reportTo, said: (line) => console.log(`${new Date().toISOString()} ${line}`) })
 let system: System = tries.options.system
 let wire: ChecklistWire = WIRE
+
+/** Every open page of a project. */
+function tellProject(project: string): void {
+  for (const key of watchers.keys()) if (key.startsWith(Tries.key(project, null))) tell(key)
+}
 
 function tell(key: string): void {
   const state = tries.state(key)
@@ -191,7 +203,7 @@ export async function answer(
     return ok({ ok: true, state: tries.state(Tries.key(place.project, place.kehikko)) })
   }
 
-  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/file', '/api/folder', '/api/report', '/api/hunks', '/api/pick', '/api/checklist', '/api/checklist/answer'].includes(path)) {
+  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/file', '/api/folder', '/api/report', '/api/hunks', '/api/pick', '/api/reread', '/api/checklist', '/api/checklist/answer'].includes(path)) {
     const refused = refuseTicket(ticket, TICKET)
     if (refused) return refused
     if (!body) return bad('That was not a request.')
@@ -218,6 +230,11 @@ export async function answer(
       const change = body.change === null ? null : changeSchema.safeParse(body.change)
       if (change && (!change.success || !/^[0-9a-f]{40,64}$/.test(change.data.headSha ?? ''))) return bad('Say which pull or merge request is picked, and its head commit.')
       tries.pick(place.project, place.kehikko, change?.data ?? null)
+      return ok({ ok: true })
+    }
+    /* The host's tracker reading moved: tried changes that are merged or closed by it are cleaned up (`server/settled.ts`). */
+    if (path === '/api/reread') {
+      tries.reread(place.project)
       return ok({ ok: true })
     }
     if (path === '/api/stop') {

@@ -146,6 +146,16 @@ function usePick(server: Server, place: Place | null, target: Change | null, hea
   }, [server, key])
 }
 
+/**
+ * Tell the server when the host's tracker reading moved: it asks that reading about the changes it keeps a worktree
+ * of, picked or not, and cleans up the merged and closed ones (`server/settled.ts`).
+ */
+function useReread(server: Server, place: Place | null, trackerAt: string | null): void {
+  useEffect(() => {
+    if (place && trackerAt) void server.post('api/reread', { ...place }).catch(() => undefined)
+  }, [server, place, trackerAt])
+}
+
 export function App() {
   const pressRef = useRef<(item: string, value: unknown, pass?: string) => string | void>(() => undefined)
   /* `pass`: the host's proof that the person pressed with their own click (protocol 2.170.0); handed on with a Try. */
@@ -182,6 +192,9 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
   const about = useMemo(() => aboutOf(detailed), [detailed])
   const evidence = useMemo(() => evidenceOf(detailed), [detailed])
   usePick(server, place, target, target && about?.ref === target.ref ? about.head : undefined)
+  useReread(server, place, host.trackerAt)
+  /* What became of the shown change's worktree, when the line about the tried one does not already say it. */
+  const gone = showing && !(state.phase === 'stopped' && state.change && keyOf(state.change) === keyOf(showing)) ? state.gone[keyOf(showing)] : undefined
   const noTarget =
     choice.kind === 'several' ? 'Several pull or merge requests are picked: choose one below.' : 'Pick one pull or merge request on the kehikko first.'
 
@@ -288,6 +301,11 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
                 {stateSaid(state, now) ? `${stateSaid(state, now)}. ` : ''}
                 {state.phase === 'idle' && evidence ? lookSaid(evidence) : lineSaid(state)}
               </p>
+              {gone ? (
+                <p className="text-muted-foreground break-words" data-gone>
+                  {gone}
+                </p>
+              ) : null}
               {said ? (
                 <p role="alert" className="text-destructive break-words">
                   {said}

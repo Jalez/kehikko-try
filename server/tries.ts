@@ -5,9 +5,10 @@ import { TRY_RECIPE_FILE, TRY_RECIPE_FILES, WORK_COMMAND, WORK_PORTS, leaseLineF
 import { envOf, planOf, readRecipe, recipeText, viewsAt } from '../engine/recipe.ts'
 import { detect, gather, type Draft, type Looked } from '../engine/detect.ts'
 import { fixesFor } from '../engine/fixes.ts'
-import { BRANCH, TRIED_FOLDER, headRefOf, keptRefOf, remoteFor, remoteForRepo, remotesIn, slugOf, type Change } from '../engine/refs.ts'
+import { BRANCH, TRIED_FOLDER, headRefOf, keptRefOf, keyOf, remoteFor, remoteForRepo, remotesIn, slugOf, type Change } from '../engine/refs.ts'
 import { BUSY, IDLE, WARM_MOST, changeSaid, warmAfter, type TryState } from '../engine/state.ts'
 import { Ahead, Turns } from './ahead.ts'
+import { Settled, type Outcome } from './settled.ts'
 import { folderKey, quoted, type Child, type System } from './system.ts'
 import { Timings, tryDir } from './timings.ts'
 import type { PlannedStep } from '../engine/progress.ts'
@@ -27,6 +28,7 @@ import { TOOL_FILES, cacheEnvOf, toolEnvOf, type Managers, type ToolEnv } from '
  * - A pick alone only gets its change's head here (`ahead.ts`): git, and nothing that runs the app.
  * - Nothing runs on a timer: a run stops on Stop, on a switch to another change, and when the last page of its
  *   kehikko goes. At most `WARM_MOST` worktrees are kept per repository; the oldest is removed when a newer one is tried.
+ * - A worktree Try it made goes when its change is merged or closed (`settled.ts`), never while anything uses it.
  */
 
 /** What the work queue offers, from its `work.queue` descriptor: the lines a command goes into, `{command}` in each. */
@@ -52,6 +54,8 @@ export interface TriesOptions {
   queue(project: string): Promise<QueueLines | null>
   /** Told whenever a kehikko's state changes. */
   changed?(key: string): void
+  /** Told when what every kehikko of a project shows changes: what became of a worktree. */
+  told?(project: string): void
   /** How long a process may take to answer before the run is called failed, in ms. */
   readyWithinMs?: number
   /** Where step timings are kept; default Try it's machine-level store (`timings.ts`). */
@@ -61,6 +65,8 @@ export interface TriesOptions {
    * (`messages.tell` to the kehikko's place). Plain text; it only tells.
    */
   report?(project: string, kehikko: string, text: string): Promise<{ sent: boolean; why: string }>
+  /** The host's tracker reading of these refs in a project, as `tracker.get` answers it; null when it cannot be read. */
+  reading?(project: string, refs: readonly string[]): Promise<unknown>
   /** A line for this module's own log: what the page does not need to say. */
   said?(line: string): void
 }
@@ -101,6 +107,8 @@ interface Run {
 }
 
 const LOG_MOST = 60
+
+const projectOf = (key: string): string => key.split('\u0000')[0]!
 const READY_EVERY_MS = 500
 
 export class Tries {
@@ -110,6 +118,11 @@ export class Tries {
   /** One git operation at a time in a worktree, and one fetch at a time of a change. */
   readonly #turns = new Turns()
   readonly #ahead: Ahead
+  readonly #settled: Settled
+  /** What uses each change's worktree: a press being carried out (an install outlives Stop), and each process not ended. */
+  #held = new Map<string, number>()
+  /** What became of worktrees in each project, by change: `TryState.gone`. */
+  #gone = new Map<string, Record<string, string>>()
   constructor(readonly options: TriesOptions) {
     this.#timings = options.timings ?? new Timings(options.system)
     this.#ahead = new Ahead({
@@ -117,6 +130,16 @@ export class Tries {
       turns: this.#turns,
       using: (slug) => [...this.#runs.values()].some((run) => !['idle', 'stopped', 'failed'].includes(run.state.phase) && run.state.change !== null && slugOf(run.state.change) === slug),
       arrived: (key) => options.changed?.(key),
+      moved: (dir, change, sha) => this.#settled.moved(dir, change, sha),
+      said: (line) => options.said?.(line),
+    })
+    this.#settled = new Settled({
+      system: options.system,
+      turns: this.#turns,
+      using: (slug) => this.#held.has(slug),
+      reading: async (project, refs) => options.reading?.(project, refs) ?? null,
+      became: (outcome) => this.#became(outcome),
+      open: (project, change) => this.#say(project, keyOf(change), null),
       said: (line) => options.said?.(line),
     })
   }
@@ -127,7 +150,7 @@ export class Tries {
   }
 
   state(key: string): TryState {
-    return { ...(this.#runs.get(key)?.state ?? IDLE), fetched: this.#ahead.fetched(key) }
+    return { ...(this.#runs.get(key)?.state ?? IDLE), fetched: this.#ahead.fetched(key), gone: this.#gone.get(projectOf(key)) ?? {} }
   }
 
   /** What is picked on a kehikko now, null for nothing: its head is fetched ahead of a Try, where one was tried before. */
@@ -140,9 +163,56 @@ export class Tries {
     return this.#ahead.settled()
   }
 
+  /** The host's tracker reading moved, as a page of this project heard: a tried change it says is merged or closed is cleaned up. */
+  reread(project: string): void {
+    this.#settled.reread(project)
+  }
+
+  /** When every clean-up asked so far is done, or waits for a run to end. */
+  settled(): Promise<void> {
+    return this.#settled.settled()
+  }
+
+  #became({ project, top, slug, change, removed, said }: Outcome): void {
+    if (this.#gone.get(project)?.[keyOf(change)] === said) return
+    this.options.said?.(said)
+    if (removed) {
+      for (const run of this.#runs.values()) {
+        if (run.repo === folderKey(top)) run.state = { ...run.state, warm: run.state.warm.filter((one) => one !== slug) }
+      }
+    }
+    this.#say(project, keyOf(change), said)
+  }
+
+  /** Say what became of a change's worktree on every page of a project; null takes it back. */
+  #say(project: string, change: string, said: string | null): void {
+    const { [change]: before, ...others } = this.#gone.get(project) ?? {}
+    if (before === (said ?? undefined)) return
+    this.#gone.set(project, said === null ? others : { ...others, [change]: said })
+    this.options.told?.(project)
+  }
+
+  /** Something uses a change's worktree until what this returns is called. */
+  #hold(change: Change): () => void {
+    const slug = slugOf(change)
+    this.#held.set(slug, (this.#held.get(slug) ?? 0) + 1)
+    return () => {
+      const left = this.#held.get(slug)! - 1
+      if (left > 0) return void this.#held.set(slug, left)
+      this.#held.delete(slug)
+      this.#settled.freed()
+    }
+  }
+
+  /** A process of a run started: its worktree is in use until it has ended, whoever stopped it. */
+  #add(run: Run, child: Child): void {
+    run.children.push(child)
+    if (run.state.change) void child.exited.finally(this.#hold(run.state.change))
+  }
+
   /** Every kehikko's try in a project, for an agent's read. */
   inProject(project: string): { kehikko: string; state: TryState }[] {
-    return [...this.#runs.entries()].filter(([key]) => key.split('\u0000')[0] === project).map(([key, run]) => ({ kehikko: key.split('\u0000')[1] ?? '', state: run.state }))
+    return [...this.#runs.entries()].filter(([key]) => projectOf(key) === project).map(([key]) => ({ kehikko: key.split('\u0000')[1] ?? '', state: this.state(key) }))
   }
 
   #set(key: string, run: Run, patch: Partial<TryState>): void {
@@ -205,6 +275,7 @@ export class Tries {
   /** Stop every run: the module is going. */
   stopAll(): void {
     this.#ahead.drop()
+    this.#settled.close()
     for (const key of this.#runs.keys()) this.stop(key)
   }
 
@@ -220,6 +291,8 @@ export class Tries {
     const { system } = this.options
     const run: Run = { id: this.#next++, state: { ...IDLE, change, phase: 'fetching', since: system.now() }, children: [], ending: false, repo: null, telling: null, unwatch: null, project, kehikko, told: new Set(), personPass }
     this.#runs.set(key, run)
+    const done = this.#hold(change)
+    this.#say(project, keyOf(change), null)
     this.options.changed?.(key)
     try {
       await this.#go(key, run, project, change)
@@ -230,6 +303,8 @@ export class Tries {
         this.#set(key, run, { phase: 'failed', since: system.now(), why: error instanceof Error ? error.message : String(error) })
         void this.#report(key, run, 'auto')
       }
+    } finally {
+      done()
     }
   }
 
@@ -460,12 +535,18 @@ export class Tries {
     const dir = join(shelf, slug)
     if (system.exists(join(dir, '.git'))) {
       await this.#step(key, run, { key: 'checkout:move', label: `Moving the worktree to ${sha.slice(0, 7)}` }, () =>
-        this.#turns.take(dir, () => this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head')),
+        this.#turns.take(dir, async () => {
+          await this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head')
+          await this.#settled.moved(dir, change, sha)
+        }),
       )
     } else {
       system.folder(shelf)
       await this.#step(key, run, { key: 'checkout:new', label: `Making the worktree ${slug}` }, () =>
-        this.#turns.take(dir, () => this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, 'Could not make the worktree')),
+        this.#turns.take(dir, async () => {
+          await this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, 'Could not make the worktree')
+          await this.#settled.made(dir, change, sha)
+        }),
       )
     }
     const warm = await this.#keepWarm(top, shelf, slug)
@@ -621,7 +702,7 @@ export class Tries {
     const label = `Try ${changeSaid(facts.change).slice(0, 60)}`
     const line = leaseLineFor(facts.lease, { command: `sh ${quoted(at('try.sh'))}`, label, ports: parts.length, personPass: run.personPass, ...(facts.queue.personFlag ? { personFlag: facts.queue.personFlag } : {}), quote: quoted })
     const child = system.start(line, { cwd: runDir, env: system.env, line: (text) => this.#log(key, run, text) })
-    run.children.push(child)
+    this.#add(run, child)
     void child.exited.then((code) => {
       if (!this.#live(key, run) || !run.children.includes(child)) return
       run.children = []
@@ -834,7 +915,7 @@ export class Tries {
       line = `PORT=${port} ${command}`
     }
     const child = system.start(line, { cwd: root, env: system.env, line: (text) => this.#log(key, run, `${name}: ${text}`) })
-    run.children.push(child)
+    this.#add(run, child)
     void child.exited.then((code) => {
       if (!this.#live(key, run) || !run.children.includes(child)) return
       for (const other of run.children) if (other !== child) other.stop()
