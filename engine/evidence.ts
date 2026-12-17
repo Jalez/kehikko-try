@@ -4,8 +4,8 @@ import { isWebAddress, type TrackerCheck, type TrackerComment, type TrackerRow }
  * What there is to look at before anything runs, from the same tracker reading as About (`detail`: the description, the
  * comments and the checks): pictures somebody put in the change, a deployed preview, and the CI runs that took
  * pictures. Pure, and it reads nothing more: a picture is fetched by the host (`tracker.image`) and an address opened
- * by it (`address.open`), each on the person's press. CI's pictures are in an archive the reading does not list, so
- * they are never counted: only the jobs are.
+ * by it (`address.open`), each on the person's press. CI's pictures are in archives the reading does not list, so they
+ * are not counted here: only the jobs are. The host lists the archives on a press (`shots.ts`).
  */
 
 export interface Picture {
@@ -24,6 +24,8 @@ export interface Preview {
 /** One CI run (or a job on its own page) whose jobs take pictures, by their names. */
 export interface ShotRun {
   url: string
+  /** A check's own address in it, which the host takes to read what the run kept; null where the host cannot. */
+  check: string | null
   jobs: string[]
   failed: number
   running: number
@@ -180,7 +182,7 @@ function previewsOf(row: Where, comments: readonly TrackerComment[], checks: rea
 }
 
 /** A job that takes pictures, by the words in its name. */
-const TAKES_PICTURES = /(?:^|[^a-z])(?:(?:screen[-_ ]?)?shots?|visual(?! studio)|storybook|chromatic|percy)(?:[^a-z]|$)/i
+export const TAKES_PICTURES = /(?:^|[^a-z])(?:(?:screen[-_ ]?)?shots?|visual(?! studio)|storybook|chromatic|percy)(?:[^a-z]|$)/i
 
 /** Where a job's pictures are: its run's artifacts on GitHub Actions, else the job's own page. */
 const picturesAt = (url: string) => {
@@ -194,7 +196,7 @@ function shotsOf(checks: readonly TrackerCheck[]): ShotRun[] {
     if (!check.url || !isWebAddress(check.url) || !TAKES_PICTURES.test(check.name)) continue
     if (!['success', 'failed', 'running', 'pending'].includes(check.state)) continue
     const url = picturesAt(check.url)
-    const run = runs.get(url) ?? { url, jobs: [], failed: 0, running: 0 }
+    const run = runs.get(url) ?? { url, check: url === check.url ? null : check.url, jobs: [], failed: 0, running: 0 }
     run.jobs.push(check.name)
     if (check.state === 'failed') run.failed += 1
     if (check.state === 'running' || check.state === 'pending') run.running += 1
@@ -225,7 +227,7 @@ export function evidenceOf(row: TrackerRow | null | undefined): Evidence | null 
   return found.pictures.length + found.previews.length + found.shots.length > 0 ? found : null
 }
 
-const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
+export const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? '' : 's'}`
 
 /** "4 pictures in the description and comments". */
 export function picturesSaid({ pictures, picturesClipped }: Pick<Evidence, 'pictures' | 'picturesClipped'>): string {

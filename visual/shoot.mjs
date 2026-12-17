@@ -28,7 +28,7 @@ async function answer(route) {
 
 const SIZES = [380, 280, 200]
 const THEMES = ['light', 'dark']
-const CASES = ['idle', 'several', 'none', 'branch', 'installing', 'first', 'running', 'concerned', 'moved', 'draft', 'question', 'found', 'failed', 'checklist', 'no-list', 'look']
+const CASES = ['idle', 'several', 'none', 'branch', 'installing', 'first', 'running', 'concerned', 'moved', 'draft', 'question', 'found', 'failed', 'checklist', 'no-list', 'look', 'shots']
 
 const browser = await chromium.launch()
 const wrong = []
@@ -84,6 +84,26 @@ try {
           if (over) wrong.push(`${name} ${theme} ${width}: ${over} parts of what to look at are cut or past the edge`)
           await page.setViewportSize({ width, height: Math.ceil((await panel.boundingBox()).height) + 40 })
           await panel.scrollIntoViewIfNeeded()
+        }
+        /* CI's pictures: the first press lists the archives and shows no picture, the second opens one; nothing is cut. */
+        if (name === 'shots') {
+          const panel = page.locator('[data-look]')
+          const fits = async (when) => {
+            const over = await page.evaluate(() => [...document.querySelectorAll('[data-look], [data-look] *')].filter((one) => one.getBoundingClientRect().right > window.innerWidth || (one.tagName === 'BUTTON' && !one.matches('[data-picture]') && one.scrollWidth > one.clientWidth)).length)
+            if (over) wrong.push(`${name} ${theme} ${width}: ${over} parts are cut or past the edge, ${when}`)
+            await page.setViewportSize({ width, height: Math.ceil((await panel.boundingBox()).height) + 40 })
+            await panel.scrollIntoViewIfNeeded()
+          }
+          await page.getByText('See pictures').first().click()
+          await page.waitForFunction(() => document.querySelectorAll('[data-archive]').length === 5)
+          if (await page.locator('img').count()) wrong.push(`${name} ${theme} ${width}: a picture is there before its archive's press`)
+          await fits('listed')
+          await page.screenshot({ path: join(shots, `${name}-listed-${theme}-${width}.png`) })
+          await page.getByRole('button', { name: /^Download: header-shots/ }).click()
+          await page.waitForFunction(() => document.querySelectorAll('[data-archive] img').length === 6)
+          await page.getByRole('button', { name: /^Show: ui-states-shots/ }).click()
+          await page.getByText(/no longer keeps these pictures/).waitFor()
+          await fits('opened')
         }
         if (name === 'no-list') await page.locator('[data-checklist]').scrollIntoViewIfNeeded()
         for (const error of errors) wrong.push(`${name} ${theme} ${width}: ${error}`)

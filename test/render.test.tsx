@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 
+import { TRACKER_SHOTS_WITHIN_MS } from 'kehikot-module-protocol'
+
+import { SHOTS_REFUSED } from '../engine/shots.ts'
 import { IDLE, type TryState } from '../engine/state.ts'
 import type { ChecklistSaid } from '../engine/checklist.ts'
 import { Screen, type Server } from '../src/app.tsx'
@@ -644,6 +647,100 @@ describe('what to look at before Try', () => {
     free(PNG)
     await settle()
     expect(asked.length).toBe(1)
+  })
+
+  describe('CI’s pictures', () => {
+    const CHECK = `${RUN}/job/1`
+    const checks = [{ name: 'ui-shots', state: 'success', url: CHECK }]
+    const archive = (id: string, name: string, more: Record<string, unknown> = {}) => ({ id, name, bytes: 3_244_609, held: false, ...more })
+    const listed = (...archives: unknown[]) => ({ outcome: 'listed', archives, clipped: false })
+    const pictures = (count: number) => ({ outcome: 'opened', pictures: Array.from({ length: count }, (_, n) => ({ n, label: `shot-${n}.png`, mime: 'image/png', bytes: 8 })), clipped: false })
+    const withShots = (answers: Partial<Record<string, (params: never) => unknown>>) => {
+      const made = makeHost(['gh#7'], [shown({ checks })])
+      const asked: { method: string; params: unknown; options: unknown }[] = []
+      const { request } = made.host
+      const host = { ...made.host, request: (async (method: string, params: never, options: unknown) => {
+        if (!method.startsWith('tracker.shot')) return request(method as never, params)
+        asked.push({ method, params, options })
+        return answers[method]!(params)
+      }) as never } as Host
+      return { ...made, host, asked, methods: () => asked.map((one) => one.method) }
+    }
+
+    test('nothing is read before a press; the first lists them with sizes, the second downloads one and shows six', async () => {
+      const { host, asked, methods } = withShots({ 'tracker.shots': () => listed(archive('1', 'logs'), archive('2', 'ui-shots')), 'tracker.shotsOpen': () => pictures(8), 'tracker.shot': () => PNG })
+      const page = render(<Screen host={host} server={makeServer().server} />)
+      await settle()
+      expect(asked).toEqual([])
+      fireEvent.click(page.getByText('See pictures'))
+      await settle()
+      expect(asked).toEqual([{ method: 'tracker.shots', params: { ref: 'gh#7', run: CHECK }, options: undefined }])
+      expect([...page.container.querySelectorAll('[data-archive]')].map((one) => one.querySelector('p')!.textContent)).toEqual(['ui-shots · 3.2 MB', 'logs · 3.2 MB'])
+      expect(page.container.querySelector('img')).toBeNull()
+      fireEvent.click(page.getByRole('button', { name: 'Download: ui-shots · 3.2 MB' }))
+      await settle()
+      expect(asked[1]).toEqual({ method: 'tracker.shotsOpen', params: { ref: 'gh#7', run: CHECK, archive: '2', most: 3_244_609 }, options: { within: TRACKER_SHOTS_WITHIN_MS } })
+      expect(asked.slice(2).map((one) => one.params)).toEqual([0, 1, 2, 3, 4, 5].map((n) => ({ ref: 'gh#7', run: CHECK, archive: '2', n })))
+      expect(page.getByText('ui-shots · 8 pictures')).toBeTruthy()
+      expect([...page.container.querySelectorAll('img')].map((one) => one.alt)).toEqual([0, 1, 2, 3, 4, 5].map((n) => `shot-${n}.png`))
+      fireEvent.click(page.getByText('Show 2 more'))
+      await settle()
+      expect(methods().filter((one) => one === 'tracker.shot').length).toBe(8)
+      expect(methods().filter((one) => one === 'tracker.shotsOpen').length).toBe(1)
+    })
+
+    test('one already here says so, and one too large has no press', async () => {
+      const { host } = withShots({ 'tracker.shots': () => listed(archive('1', 'ui-shots', { held: true }), archive('2', 'all-shots', { bytes: 60_000_000 })) })
+      const page = render(<Screen host={host} server={makeServer().server} />)
+      await settle()
+      fireEvent.click(page.getByText('See pictures'))
+      await settle()
+      expect(page.getByRole('button', { name: 'Show: ui-shots · already here' })).toBeTruthy()
+      expect(page.getByText('all-shots · 60 MB, too large to show here')).toBeTruthy()
+      expect(page.queryByText('Download')).toBeNull()
+    })
+
+    test('a refusal is a sentence, and the press stays to try again', async () => {
+      let first = true
+      const { host } = withShots({ 'tracker.shots': () => listed(archive('1', 'ui-shots')), 'tracker.shotsOpen': () => {
+        if (first) {
+          first = false
+          throw new Error('the host timed out')
+        }
+        return { outcome: 'declined', why: 'expired' }
+      } })
+      const page = render(<Screen host={host} server={makeServer().server} />)
+      await settle()
+      fireEvent.click(page.getByText('See pictures'))
+      await settle()
+      fireEvent.click(page.getByText('Download'))
+      await settle()
+      expect(page.getByText('Kehikot did not answer. Try again.')).toBeTruthy()
+      fireEvent.click(page.getByText('Download'))
+      await settle()
+      expect(page.getByText(SHOTS_REFUSED.expired)).toBeTruthy()
+    })
+
+    test('a run that kept nothing, and one whose archives are gone', async () => {
+      for (const [answer, words] of [[listed(), 'This run kept no archive.'], [{ outcome: 'declined', why: 'expired' }, SHOTS_REFUSED.expired]] as const) {
+        const { host } = withShots({ 'tracker.shots': () => answer })
+        const page = render(<Screen host={host} server={makeServer().server} />)
+        await settle()
+        fireEvent.click(page.getByText('See pictures'))
+        await settle()
+        expect(page.getByText(words)).toBeTruthy()
+        expect(page.getByText('Open CI run')).toBeTruthy()
+        page.unmount()
+      }
+    })
+
+    test('a run Kehikot cannot read offers only its page', async () => {
+      const { host } = makeHost(['gh#7'], [shown({ checks: [{ name: 'Chromatic', state: 'success', url: 'https://www.chromatic.com/build?number=2' }] })])
+      const page = render(<Screen host={host} server={makeServer().server} />)
+      await settle()
+      expect(page.getByText('Open CI run')).toBeTruthy()
+      expect(page.queryByText('See pictures')).toBeNull()
+    })
   })
 
   test('nothing to look at: no panel, and the line is as it was', async () => {
