@@ -69,7 +69,8 @@ is how THIS repository is built, and the rules a change here keeps.
 - **Nothing on a timer.** A run stops on Stop, a switch, or its kehikko closing. The only waits are bounded ones while
   a process starts, and one short one for a pick to settle. The page's seconds counter is for the eye only.
 - **This repository is public.** No path of a person's home, no name or folder of their other projects, in a pull
-  request, a commit or a file: say "an npm app". CI finds the paths only (`dev/public-text.ts`), and only once they are public.
+  request, a commit or a file: say "an npm app". CI finds the paths only
+  (`.github/workflows/public-text.yml`, Jalez/kehikko-desktop's shared check), and only once they are public.
 - **Strings are text.** Every label, line and log line is drawn as text, never markup or a link.
 
 ## Working on it
