@@ -26,6 +26,8 @@ export interface Host extends Partial<Pick<ProtocolHost, 'drawsHeader' | 'header
   spaceBranch: string | null
   /** The space's name, for a person; '' at Root. */
   spaceName: string
+  /** Whether the host has this page on screen (protocol 2.45.0, `kehikot.visible`); true from a host that never says. */
+  visible: boolean
 }
 
 export function useKehikot(events: HostEvents = {}): Host {
@@ -41,8 +43,9 @@ export function useKehikot(events: HostEvents = {}): Host {
   const spaceBranch = host.context?.space?.branch ?? null
   const spaceName = path?.at(-1)?.name ?? ''
   const { where, projectPath, theme, header, request, openAddress, locate, selection } = host
+  const visible = host.visible !== false
   return useMemo(
-    () => ({ where, projectPath, theme, header, request, openAddress, locate, selection, space, kehikko, trackerAt, content, spaceBranch, spaceName }),
-    [where, projectPath, theme, header, request, openAddress, locate, selection, space, kehikko, trackerAt, content, spaceBranch, spaceName],
+    () => ({ where, projectPath, theme, header, request, openAddress, locate, selection, space, kehikko, trackerAt, content, spaceBranch, spaceName, visible }),
+    [where, projectPath, theme, header, request, openAddress, locate, selection, space, kehikko, trackerAt, content, spaceBranch, spaceName, visible],
   )
 }

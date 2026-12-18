@@ -1,7 +1,7 @@
 import { isAbsolute } from 'node:path'
 
 import { askHost, establishBuild, mintTicket, refuseTicket, type Reply, type Stream } from 'kehikot-module-protocol/serve'
-import { checklistAnswerParams, KEHIKKO_KEY, PRESS_PASS, manifestSchema, serviceDescriptor, type Manifest } from 'kehikot-module-protocol'
+import { checklistAnswerParams, checkoutsListResult, KEHIKKO_KEY, type MadeCheckout, PRESS_PASS, manifestSchema, serviceDescriptor, type Manifest } from 'kehikot-module-protocol'
 
 import { DECLARED, ID, VERSION } from './manifest.ts'
 import { changeSchema, proposalSchema, readTry, TRY_TOOLS, type Tool } from './server/door.ts'
@@ -77,16 +77,25 @@ async function readingOf(project: string, refs: readonly string[]): Promise<unkn
   return read.ok ? read.data : null
 }
 
-let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell, told: tellProject, reading: readingOf, report: reportTo, said: (line) => console.log(`${new Date().toISOString()} ${line}`) })
+/** The worktrees the host made for the project's spaces (`checkouts.list`); null when it does not answer. */
+export async function checkoutsOf(project: string): Promise<readonly MadeCheckout[] | null> {
+  const read = await askHost('checkouts.list', {}, { module: ID, project })
+  if (!read.ok) return null
+  const parsed = checkoutsListResult.safeParse(read.data)
+  return parsed.success ? parsed.data.checkouts : null
+}
+
+let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell, told: tellProject, reading: readingOf, checkouts: checkoutsOf, report: reportTo, said: (line) => console.log(`${new Date().toISOString()} ${line}`) })
 let system: System = tries.options.system
 let wire: ChecklistWire = WIRE
 
 /** Every open page of a project. */
-function tellProject(project: string): void {
+export function tellProject(project: string): void {
   for (const key of watchers.keys()) if (key.startsWith(Tries.key(project, null))) tell(key)
 }
 
-function tell(key: string): void {
+/** Every open page of a kehikko: its try's state. */
+export function tell(key: string): void {
   const state = tries.state(key)
   for (const emit of watchers.get(key) ?? []) emit(state)
 }
@@ -213,7 +222,7 @@ export async function answer(
 
     if (path === '/api/try') {
       const change = changeSchema.safeParse(body.change)
-      if (!change.success) return bad('Say which pull or merge request to try.')
+      if (!change.success) return bad('Say which pull or merge request, or which space, to try.')
       /* The host's pass for the person's own press (protocol 2.170.0), kept for the lease: Queue asks the host about it. */
       const personPass = typeof body.personPass === 'string' && PRESS_PASS.test(body.personPass) ? body.personPass : null
       void tries.try(place.project, place.kehikko, change.data, personPass)

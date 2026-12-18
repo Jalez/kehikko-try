@@ -11,7 +11,7 @@ import { join, relative } from 'node:path'
  * keep machine-level state says why: `// kehikot-storage: allow <reason>`.
  */
 const ROOT = join(import.meta.dirname, '..')
-const SKIP = new Set(['node_modules', '.git', '.kehikot', 'dist', 'test', 'dev'])
+const SKIP = new Set(['node_modules', '.git', '.kehikot', 'dist', 'test', 'behaviour', 'dev'])
 const SOURCE = /\.(?:ts|tsx|js|mjs|sh)$/
 
 const RULES: { rule: string; match: RegExp }[] = [

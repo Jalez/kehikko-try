@@ -4,12 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { branchTarget } from '../engine/refs.ts'
+import { hereTarget } from '../engine/refs.ts'
 import { realSystem, type Child, type System } from '../server/system.ts'
 import { Tries } from '../server/tries.ts'
 
 /**
- * A try installs into its own worktree and nowhere else. A branch can carry `node_modules` as a link to another checkout
+ * A try installs into the checkout it runs in and nowhere else. A branch can carry `node_modules` as a link to another checkout
  * (an ignore line `node_modules/` does not match a link, so `git add -A` takes it). Bun and pnpm install through such a
  * link, and `npm ci` empties what it points at. Against a real git and real links; only the processes are made up.
  */
@@ -42,6 +42,9 @@ async function tried(at: string, to: (root: string) => string) {
   git('init', '-q', '-b', 'b')
   git('add', '-A')
   git('commit', '-qm', 'b')
+  /* The space's own worktree, as the host makes one: the try runs and installs there, in place. */
+  const tree = join(root, 'space-wt')
+  git('worktree', 'add', '-q', '-b', 'space/s', tree)
 
   const real = realSystem()
   const system: System = {
@@ -58,11 +61,12 @@ async function tried(at: string, to: (root: string) => string) {
     scratchBase: join(root, 'scratch'),
     env: { ...real.env, KEHIKOT_TRY_DIR: join(root, 'machine') },
   }
-  const tries = new Tries({ system, queue: async () => null })
-  await tries.try(top, 'k', branchTarget('b', ''))
+  const checkout = { space: ['s'], spaceName: 'S', repository: '.', folder: tree, branch: 'space/s', main: top, head: null, merged: null, base: null, change: null, madeAt: 0, finished: false }
+  const tries = new Tries({ system, queue: async () => null, checkouts: async () => [checkout] })
+  await tries.try(top, 'k', hereTarget(['s'], 'S', 'space/s'))
   const state = tries.state(Tries.key(top, 'k'))
   tries.stopAll()
-  return { root, theirs, state, tree: join(`${top}-worktrees.noindex`, 'try-br-b') }
+  return { root, theirs, state, tree }
 }
 
 test.each([
@@ -84,9 +88,9 @@ test('a link to a folder that is not there yet is refused too: an install could 
 
 test('a link to a folder whose path only begins as the worktree path does is refused', async () => {
   /* `<tree>-other` starts with the worktree's own path and is not in it. */
-  const { root, state } = await tried('node_modules', () => '../try-br-b-other')
+  const { root, state } = await tried('node_modules', () => '../space-wt-other')
   expect(state.why).toContain('node_modules is a link to ')
-  expect(existsSync(join(root, 'app-worktrees.noindex/try-br-b-other'))).toBe(false)
+  expect(existsSync(join(root, 'space-wt-other'))).toBe(false)
 })
 
 test('a link to a folder of the same worktree is the app\'s own, and installs', async () => {

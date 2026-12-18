@@ -10,7 +10,7 @@ is how THIS repository is built, and the rules a change here keeps.
 |---|---|
 | `manifest.ts` | Who the module is. `DECLARED`; the version is package.json's. |
 | `doors.ts` | Every door but the page: `/healthz`, `/mcp`, `/api/*`, and the `/api/events` stream. The stream's close is "the last page of this kehikko went", which stops its run. |
-| `engine/refs.ts` | Which change to try from the pick (`pickOf`: one, several, none), its worktree name, the ref its head is fetched from, which remote is its repository, and whether it moved. Pure. |
+| `engine/refs.ts` | Which change to try from the pick (`pickOf`: one, several, none), its worktree name, the ref its head is fetched from, which remote is its repository, and whether it moved; with none picked, the space's own checkout (`hereTarget`, `hereSaid`). Pure. |
 | `engine/about.ts` | What the picked change is about, from the tracker reading's `detail` only: title, description folded (`foldBody`), commits newest last with the newest few shown (`foldCommits`, protocol 2.187.0), files grouped by area (`areaOf`, `diffstatOf`). Pure; nothing runs for it. |
 | `engine/locations.ts` | Where a press in About goes: a file or a hunk as a code location (`location.set`), a hunk header said as "lines c–d", `git diff --unified=0` read into hunks, and the line said after the host answers. Pure. |
 | `engine/concerned.ts` | Which views a change concerns (`viewsConcerned`, protocol 2.189.0 `paths`), from the files the tracker reading lists; every view when none match or the files are not all read. Pure. |
@@ -35,7 +35,14 @@ is how THIS repository is built, and the rules a change here keeps.
 ## The rules
 
 - **A try is the person's press.** Try, Stop and Refresh carry no `agents: true` and the MCP door has no tool that
-  starts, stops or refreshes. Never add one. Open views is the only item an agent may press.
+  starts, stops or refreshes. Never add one. Open views is the only item an agent may press. The one start that is not
+  a press: with nothing picked, the space's own checkout starts when the person SHOWS the container (`kehikot.visible`),
+  once per showing and again when a pick is cleared back to it, never over what already runs it, and with the host's
+  pass for the showing (protocol 2.198.0) so its lease is theirs. A picked change starts only on Try.
+- **The space's own checkout runs in place.** Which folder it is, the server asks the host (`checkouts.list`): the
+  worktree Kehikot made for the space in the project's own repository, else the project folder (Root, or a space with
+  none). Never a folder the page names. Nothing there is fetched, checked out, recorded or removed (`inPlace`); a
+  worktree gets only the recipe's install, and the project folder, the person's main checkout, gets none.
 - **The app says how it starts.** Never hard-code a command, an app or a module: the recipe is the app's, read with
   the protocol's schema. A draft, an agent's proposal and a fix run only after the person's press. Detection runs once
   when a change without a recipe is tried (or `read_try` asks), never on a timer, and never walks the tree beyond
@@ -79,7 +86,9 @@ is how THIS repository is built, and the rules a change here keeps.
 bun test && bun run typecheck
 ```
 
-Tests and builds through the Queue. Write the test first.
+Tests and builds through the Queue. New behaviour comes with an end-to-end scenario in `behaviour/` that names the use
+case it covers (`docs/use-cases.md`): the real page and doors, a real git and processes, a stand-in host. No new unit
+tests. `bun run behaviour:doc` writes its Gherkin to `behaviour/features/`.
 
 ## Merge requests and releasing
 

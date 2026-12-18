@@ -306,7 +306,8 @@ export class Settled {
       if (!change || kept.dir !== dir || typeof kept.sha !== 'string' || !/^[0-9a-f]{40,64}$/.test(kept.sha)) return null
       if ((change.tracker !== 'github' && change.tracker !== 'gitlab') || !Number.isInteger(change.number)) return null
       if (![change.host, change.repo, change.ref, change.title].every((one) => typeof one === 'string')) return null
-      if (change.local && typeof change.local.branch !== 'string') return null
+      /* A branch tried before 0.10.0 ran in a copy; what runs in place now has no record. Neither is Try it's to remove. */
+      if (change.local) return null
       return { dir, slug: slugOf(change), change, sha: kept.sha }
     } catch {
       return null
@@ -332,4 +333,4 @@ export class Settled {
   }
 }
 
-const sameChange = (one: Tried, other: Tried) => one.tracker === other.tracker && one.host === other.host && one.repo === other.repo && one.number === other.number && one.local?.branch === other.local?.branch
+const sameChange = (one: Tried, other: Tried) => one.tracker === other.tracker && one.host === other.host && one.repo === other.repo && one.number === other.number && !one.local && !other.local

@@ -1,11 +1,13 @@
 import { dirname, basename, join } from 'node:path'
 
-import { TRY_RECIPE_FILE, TRY_RECIPE_FILES, WORK_COMMAND, WORK_PORTS, leaseLineFor, scratchEnv, scratchFolders, type TryRecipe } from 'kehikot-module-protocol'
+import { createHash } from 'node:crypto'
+
+import { TRY_RECIPE_FILE, TRY_RECIPE_FILES, WORK_COMMAND, WORK_PORTS, leaseLineFor, scratchEnv, scratchFolders, type MadeCheckout, type TryRecipe } from 'kehikot-module-protocol'
 
 import { envOf, planOf, readRecipe, recipeText, viewsAt } from '../engine/recipe.ts'
 import { detect, gather, type Draft, type Looked } from '../engine/detect.ts'
 import { fixesFor } from '../engine/fixes.ts'
-import { BRANCH, headRefOf, keptRefOf, keyOf, remoteFor, remoteForRepo, remotesIn, slugOf, type Change } from '../engine/refs.ts'
+import { headRefOf, hereSaid, keptRefOf, keyOf, remoteFor, remoteForRepo, remotesIn, slugOf, type Change, type Here } from '../engine/refs.ts'
 import { BUSY, IDLE, WARM_MOST, changeSaid, type TryState } from '../engine/state.ts'
 import { Ahead, Turns } from './ahead.ts'
 import { Settled, type Outcome } from './settled.ts'
@@ -70,7 +72,15 @@ export interface TriesOptions {
   reading?(project: string, refs: readonly string[]): Promise<unknown>
   /** A line for this module's own log: what the page does not need to say. */
   said?(line: string): void
+  /** The worktrees the host made for the project's spaces (`checkouts.list`); null when it does not answer. */
+  checkouts?(project: string): Promise<readonly MadeCheckout[] | null>
 }
+
+/**
+ * The files an install reads, at a checkout's root: what runs in place is installed again when one of them changes,
+ * committed or not.
+ */
+const INSTALL_INPUTS = ['package.json', 'bun.lock', 'bun.lockb', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'requirements.txt', 'poetry.lock', 'uv.lock', 'Pipfile.lock', 'Gemfile.lock', 'go.sum', 'Cargo.lock']
 
 /** A step's failure, with the exit code a command ended with. */
 class StepFailed extends Error {
@@ -105,6 +115,8 @@ interface Run {
   dir?: string
   /** The file the recipe in use was read from, when a fix may be written there: the checkout's or the person's own, never the branch's. */
   recipeAt?: string | null
+  /** It runs in the space's own checkout, in place: nothing of Try it's own is recorded or removed there. */
+  inPlace?: boolean
 }
 
 const LOG_MOST = 60
@@ -274,7 +286,7 @@ export class Tries {
     for (const child of run.children) child.stop()
     run.children = []
     /* From here on a file that appears is the person's, also while an install or a process is still ending. */
-    if (run.dir) void this.#settled.up(run.dir)
+    if (run.dir && !run.inPlace) void this.#settled.up(run.dir)
     if (run.state.phase === 'idle' || run.state.phase === 'needs-recipe') return
     this.#set(key, run, { phase: 'stopped', since: this.options.system.now(), why, views: [] })
   }
@@ -303,7 +315,7 @@ export class Tries {
     this.options.changed?.(key)
     try {
       /* However it went, what its steps wrote is looked at now; after a failure, before the person hears of it. */
-      await this.#go(key, run, project, change).finally(() => run.dir && this.#settled.up(run.dir))
+      await this.#go(key, run, project, change).finally(() => run.dir && !run.inPlace && this.#settled.up(run.dir))
     } catch (error) {
       if (this.#runs.get(key) === run && !run.ending) {
         for (const child of run.children) child.stop()
@@ -337,9 +349,11 @@ export class Tries {
       system.folder(dirname(file))
       system.write(file, recipeText(chosen))
     } else {
-      const ignored = (await system.run(['git', 'check-ignore', '-q', TRY_RECIPE_FILE], { cwd: top })).code === 0
+      /* What runs in the space's worktree gets its recipe there, where that space's work is committed. */
+      const at = run.inPlace && run.dir ? run.dir : top
+      const ignored = (await system.run(['git', 'check-ignore', '-q', TRY_RECIPE_FILE], { cwd: at })).code === 0
       const name = ignored ? TRY_RECIPE_FILES[1] : TRY_RECIPE_FILE
-      const file = join(top, name)
+      const file = join(at, name)
       if (system.exists(file)) return `${name} is already in your checkout.`
       system.folder(dirname(file))
       system.write(file, recipeText(chosen))
@@ -519,11 +533,19 @@ export class Tries {
     run.repo = folderKey(top)
     this.#set(key, run, { plan: this.#timings.plan(run.repo), expected: this.#timings.expected(run.repo) })
     const remotes = await this.#remotes(top)
+    const shelf = `${top}-worktrees.noindex`
+    const slug = slugOf(change)
     let sha: string
+    let dir: string
     if (change.local) {
-      /* The space's own branch (2.166.0): as it is in this repository, nothing fetched. */
-      if (!BRANCH.test(change.local.branch)) throw new Error('That is not a branch name.')
-      sha = await this.#git(['rev-parse', '--verify', '--quiet', `refs/heads/${change.local.branch}^{commit}`], top, `There is no branch ${change.local.branch} in ${top}`)
+      /* The space's own checkout, run where it is: nothing fetched, checked out, recorded or removed there. */
+      const here = await this.#here(project, top, change.local)
+      run.inPlace = true
+      run.dir = dir = here.dir
+      this.#set(key, run, { change: { ...change, title: hereSaid(here.here), local: here.here } })
+      this.#log(key, run, `Runs in ${dir}.`)
+      sha = await this.#git(['rev-parse', '--verify', 'HEAD^{commit}'], dir, `${dir} has no commit to run`)
+      this.#set(key, run, { sha })
     } else {
       const remote = remoteFor(remotes, change.host, change.repo)
       if (!remote) throw new Error(`${changeSaid(change)} is in ${change.repo}, and this project's folder is not a clone of it.`)
@@ -536,44 +558,42 @@ export class Tries {
           return this.#git(['rev-parse', kept], top, 'Could not read the fetched head')
         }),
       )
-    }
-    if (!this.#live(key, run)) return
+      if (!this.#live(key, run)) return
 
-    /* Its own worktree, detached at that commit. */
-    this.#set(key, run, { phase: 'checking-out', since: system.now(), sha })
-    const shelf = `${top}-worktrees.noindex`
-    const slug = slugOf(change)
-    const dir = join(shelf, slug)
-    run.dir = dir
-    /* One being removed right now is gone first, and made again. From the press on, none is (`#hold`). */
-    await this.#turns.take(dir, async () => undefined)
-    if (system.exists(join(dir, '.git'))) {
-      await this.#step(key, run, { key: 'checkout:move', label: `Moving the worktree to ${sha.slice(0, 7)}` }, () =>
-        this.#turns.take(dir, async () => {
-          const blocked = await this.#settled.pressed(dir, sha)
-          if (blocked) throw new Error(blocked)
-          await this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head')
-          await this.#settled.moved(dir, change, sha)
-        }),
-      )
-    } else {
-      system.folder(shelf)
-      await this.#step(key, run, { key: 'checkout:new', label: `Making the worktree ${slug}` }, () =>
-        this.#turns.take(dir, async () => {
-          await this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, 'Could not make the worktree')
-          await this.#settled.made(dir, change, sha)
-        }),
-      )
-    }
-    /* Touch it, so it reads as the newest; then, beside this Try and never forced, the oldest over the limit goes. */
-    await system.run(['touch', dir], { cwd: top })
-    this.#settled.limit(project, top, slug, WARM_MOST, (warm, line) => {
-      if (line) {
-        this.#log(key, run, line)
-        this.options.said?.(line)
+      /* Its own worktree, detached at that commit. */
+      this.#set(key, run, { phase: 'checking-out', since: system.now(), sha })
+      dir = join(shelf, slug)
+      run.dir = dir
+      /* One being removed right now is gone first, and made again. From the press on, none is (`#hold`). */
+      await this.#turns.take(dir, async () => undefined)
+      if (system.exists(join(dir, '.git'))) {
+        await this.#step(key, run, { key: 'checkout:move', label: `Moving the worktree to ${sha.slice(0, 7)}` }, () =>
+          this.#turns.take(dir, async () => {
+            const blocked = await this.#settled.pressed(dir, sha)
+            if (blocked) throw new Error(blocked)
+            await this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head')
+            await this.#settled.moved(dir, change, sha)
+          }),
+        )
+      } else {
+        system.folder(shelf)
+        await this.#step(key, run, { key: 'checkout:new', label: `Making the worktree ${slug}` }, () =>
+          this.#turns.take(dir, async () => {
+            await this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, 'Could not make the worktree')
+            await this.#settled.made(dir, change, sha)
+          }),
+        )
       }
-      this.#set(key, run, { warm })
-    })
+      /* Touch it, so it reads as the newest; then, beside this Try and never forced, the oldest over the limit goes. */
+      await system.run(['touch', dir], { cwd: top })
+      this.#settled.limit(project, top, slug, WARM_MOST, (warm, line) => {
+        if (line) {
+          this.#log(key, run, line)
+          this.options.said?.(line)
+        }
+        this.#set(key, run, { warm })
+      })
+    }
     if (!this.#live(key, run)) return
 
     /* The recipe: the branch's own (either committed place), else the person's checkout's, else the one Try it keeps
@@ -614,15 +634,20 @@ export class Tries {
     /* Install, once per commit per checkout, with the person's own environment (the package manager's cache). */
     const scratchHome = join(system.scratchBase, folderKey(top))
     /* Now every step left is known: the plan, for the bar and the guess. */
+    /* What runs in place is installed again when what an install reads changed there, committed or not. */
+    const stamp = run.inPlace ? this.#inputsOf(dir, sha) : sha
+    /* The project folder is the person's main checkout: run with what is there, never installed into. */
+    const ownInstall = run.inPlace && change.local && run.state.change?.local?.at === 'project' ? { ...recipe, install: [] } : recipe
+    if (ownInstall !== recipe && recipe.install.length > 0) this.#log(key, run, 'Nothing is installed in the project folder: it runs with what is there.')
     const installs = (owner: TryRecipe, root: string, home: string, prefix: string): PlannedStep[] => {
-      if (system.read(join(home, 'installed'))?.trim() === (owner === recipe ? sha : within?.sha)) return []
+      if (system.read(join(home, 'installed'))?.trim() === (owner === recipe ? stamp : within?.sha)) return []
       const warmth = system.exists(join(root, 'node_modules')) ? 'warm' : 'cold'
       return owner.install.map((line, at) => ({ key: `${prefix}install:${at}:${warmth}`, label: `Installing: ${line}` }))
     }
     const withinHome = within ? join(scratchHome, `within-${folderKey(within.dir)}`) : ''
     const ahead: PlannedStep[] = [
       ...(within ? installs(within.recipe, within.dir, withinHome, 'within-') : []),
-      ...installs(recipe, dir, join(scratchHome, slug), ''),
+      ...installs(ownInstall, dir, join(scratchHome, slug), ''),
       ...planOf(recipe, within?.recipe ?? null).map((planned) => ({ key: `process:${planned.name}`, label: `Starting ${planned.name}` })),
     ]
     this.#set(key, run, { plan: [...run.state.steps.map(({ key: k, label }) => ({ key: k, label })), ...ahead] })
@@ -640,7 +665,7 @@ export class Tries {
     const caches = (owner: TryRecipe) => cacheEnvOf(owner.cache, tryDir(system.env), run.repo ?? 'repo')
     for (const folder of [...Object.values(caches(recipe)), ...(within ? Object.values(caches(within.recipe)) : [])]) system.folder(folder)
     if (within) await this.#install(key, run, within.recipe, within.dir, within.sha, withinHome, queue, 'within-', withinTools!, caches(within.recipe))
-    await this.#install(key, run, recipe, dir, sha, join(scratchHome, slug), queue, '', ownTools, caches(recipe))
+    await this.#install(key, run, ownInstall, dir, stamp, join(scratchHome, slug), queue, '', ownTools, caches(recipe))
     if (!this.#live(key, run)) return
 
     /* Start every process in order on one scratch: in ONE lease with every port when the queue can (2.170.0), else
@@ -816,6 +841,42 @@ export class Tries {
     if (!read.ok) throw new Error(`${within.repo}: ${read.why}`)
     if (read.recipe.within) throw new Error(`${within.repo} is itself tried inside another app; one level is all Try it starts.`)
     return { recipe: read.recipe, dir, sha }
+  }
+
+  /**
+   * Where the space's own checkout is: the worktree the host made for this space in the project's own repository
+   * (`checkouts.list`), when it is there and is a worktree of that repository; else the project folder. Never a folder
+   * the page names.
+   */
+  async #here(project: string, top: string, asked: Here): Promise<{ dir: string; here: Here }> {
+    const { system } = this.options
+    const same = (one: readonly string[]) => one.length === asked.ids.length && one.every((id, at) => id === asked.ids[at])
+    const listed = asked.ids.length > 0 ? await (this.options.checkouts?.(project) ?? Promise.resolve(null)).catch(() => null) : []
+    if (listed === null) this.options.said?.(`Kehikot did not say which worktree it made for ${asked.ids.join('/')}, so the project folder runs.`)
+    const made = listed ?? []
+    const mine = made.find((one) => same(one.space) && one.repository === '.' && !one.finished && system.exists(join(one.folder, '.git')))
+    if (mine) {
+      const common = async (dir: string) => (await this.options.system.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir })).out.trim()
+      if ((await common(mine.folder)) === (await common(top))) {
+        const branch = await this.#branchOf(mine.folder)
+        return { dir: mine.folder, here: { space: asked.space, ids: asked.ids, at: 'worktree', ...(branch ? { branch } : {}) } }
+      }
+    }
+    const branch = await this.#branchOf(top)
+    return { dir: top, here: { space: asked.space, ids: asked.ids, at: 'project', ...(branch ? { branch } : {}) } }
+  }
+
+  /** The branch checked out in a folder; null when it is detached. */
+  async #branchOf(dir: string): Promise<string | null> {
+    const ran = await this.options.system.run(['git', 'symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: dir })
+    return ran.code === 0 && ran.out.trim() ? ran.out.trim() : null
+  }
+
+  /** The commit and what the files an install reads say now, as one stamp. */
+  #inputsOf(dir: string, sha: string): string {
+    const hash = createHash('sha256')
+    for (const name of INSTALL_INPUTS) hash.update(`${name}\0${this.options.system.read(join(dir, name)) ?? ''}\0`)
+    return `${sha}:${hash.digest('hex').slice(0, 16)}`
   }
 
   /** The version managers the person has, found once per try in their own environment. */

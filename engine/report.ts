@@ -31,7 +31,7 @@ export interface Failure {
 
 /** What makes one failure one: the change, the commit, the step and when it failed. */
 export function failureKey(state: Pick<TryState, 'change' | 'sha' | 'since'>, failure: Pick<Failure, 'key'>): string {
-  const change = state.change ? `${state.change.repo || 'local'}#${state.change.number}${state.change.local ? `:${state.change.local.branch}` : ''}` : 'none'
+  const change = state.change ? `${state.change.repo || 'local'}#${state.change.number}${state.change.local ? `:${state.change.local.at ?? 'here'}${state.change.local.branch ? `:${state.change.local.branch}` : ''}` : ''}` : 'none'
   return `${change}@${state.sha ?? 'unknown'}/${failure.key}/${state.since}`
 }
 
