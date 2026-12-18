@@ -1,8 +1,8 @@
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { closeSync, constants, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, watch as fsWatch, writeFileSync, writeSync, type FSWatcher } from 'node:fs'
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, watch as fsWatch, writeFileSync, writeSync, type FSWatcher } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 
 import { free } from 'kehikot-module-protocol/serve'
 
@@ -26,19 +26,27 @@ export interface Child {
 }
 
 export interface System {
-  /** Run to the end. `env` replaces the environment when given; `line` hears each line it prints as it prints it. */
-  run(argv: readonly string[], options: { cwd: string; env?: Record<string, string>; line?(text: string): void }): Promise<Ran>
+  /** Run to the end, or until `signal` stops it. `env` replaces the environment when given; `line` hears each line it prints as it prints it. */
+  run(argv: readonly string[], options: { cwd: string; env?: Record<string, string>; line?(text: string): void; signal?: AbortSignal }): Promise<Ran>
   /** Start a shell line that runs until stopped, in a process group of its own; each line it prints goes to `line`. */
   start(line: string, options: { cwd: string; env: Record<string, string>; line(text: string): void }): Child
   /** Whether something answers HTTP at this address. Any status is an answer. */
   answers(url: string): Promise<boolean>
   /** A port nothing listens on, from 5300 up, for a run when no work queue leases one. */
   freePort(): Promise<number>
-  /** Wait this long. Used only while a process is starting, to look again whether it answers. */
+  /** Wait this long, once: while a process is starting, to look again whether it answers, and for a pick to settle. */
   pause(ms: number): Promise<void>
   read(path: string): string | null
   write(path: string, text: string): void
   exists(path: string): boolean
+  /** Where the link at `path` leads when that is outside the folder `root`, there or not. Null when it stays inside, or is no link. */
+  leadsOut(path: string, root: string): string | null
+  /** The path with every link on the way to it followed; null when nothing is there. */
+  real(path: string): string | null
+  /** What is at `path` itself, a link not followed, its size and when it was last written (ms); null when nothing is. */
+  look(path: string): { kind: 'file' | 'folder' | 'other'; size: number; at: number } | null
+  /** The names in a folder; null when it cannot be read. */
+  names(path: string): string[] | null
   folder(path: string): void
   remove(path: string): void
   /**
@@ -64,7 +72,7 @@ export function realSystem(): System {
   return {
     run(argv, options) {
       return new Promise((done) => {
-        const child = spawn(argv[0]!, argv.slice(1), { cwd: options.cwd, env: options.env ?? (process.env as Record<string, string>), stdio: ['ignore', 'pipe', 'pipe'] })
+        const child = spawn(argv[0]!, argv.slice(1), { cwd: options.cwd, env: options.env ?? (process.env as Record<string, string>), stdio: ['ignore', 'pipe', 'pipe'], ...(options.signal ? { signal: options.signal } : {}) })
         let out = ''
         let err = ''
         const heard = (chunk: Buffer) => {
@@ -126,6 +134,42 @@ export function realSystem(): System {
       writeFileSync(path, text)
     },
     exists: (path) => existsSync(path),
+    leadsOut(path, root) {
+      let to: string
+      try {
+        to = resolve(realpathSync(dirname(path)), readlinkSync(path))
+      } catch {
+        return null
+      }
+      try {
+        to = realpathSync(to)
+      } catch {
+        /* nothing is there: where it says */
+      }
+      return to.startsWith(realpathSync(root) + sep) ? null : to
+    },
+    real(path) {
+      try {
+        return realpathSync(path)
+      } catch {
+        return null
+      }
+    },
+    look(path) {
+      try {
+        const is = lstatSync(path)
+        return { kind: is.isDirectory() ? 'folder' : is.isFile() ? 'file' : 'other', size: is.size, at: is.mtimeMs }
+      } catch {
+        return null
+      }
+    },
+    names(path) {
+      try {
+        return readdirSync(path)
+      } catch {
+        return null
+      }
+    },
     folder(path) {
       mkdirSync(path, { recursive: true })
     },

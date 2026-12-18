@@ -1,12 +1,16 @@
 import { dirname, basename, join } from 'node:path'
 
-import { TRY_RECIPE_FILE, TRY_RECIPE_FILES, WORK_COMMAND, WORK_PORTS, leaseLineFor, scratchEnv, scratchFolders, type TryRecipe } from 'kehikot-module-protocol'
+import { createHash } from 'node:crypto'
+
+import { TRY_RECIPE_FILE, TRY_RECIPE_FILES, WORK_COMMAND, WORK_PORTS, leaseLineFor, scratchEnv, scratchFolders, type MadeCheckout, type TryRecipe } from 'kehikot-module-protocol'
 
 import { envOf, planOf, readRecipe, recipeText, viewsAt } from '../engine/recipe.ts'
 import { detect, gather, type Draft, type Looked } from '../engine/detect.ts'
 import { fixesFor } from '../engine/fixes.ts'
-import { BRANCH, TRIED_FOLDER, headRefOf, keptRefOf, remoteFor, remoteForRepo, slugOf, type Change } from '../engine/refs.ts'
-import { BUSY, IDLE, WARM_MOST, changeSaid, warmAfter, type TryState } from '../engine/state.ts'
+import { headRefOf, hereSaid, keptRefOf, keyOf, remoteFor, remoteForRepo, remotesIn, slugOf, type Change, type Here } from '../engine/refs.ts'
+import { BUSY, IDLE, WARM_MOST, changeSaid, type TryState } from '../engine/state.ts'
+import { Ahead, Turns } from './ahead.ts'
+import { Settled, type Outcome } from './settled.ts'
 import { folderKey, quoted, type Child, type System } from './system.ts'
 import { Timings, tryDir } from './timings.ts'
 import type { PlannedStep } from '../engine/progress.ts'
@@ -23,8 +27,11 @@ import { TOOL_FILES, cacheEnvOf, toolEnvOf, type Managers, type ToolEnv } from '
  * - Every process runs on scratch (the protocol's `scratchEnv`) and gets its port from the work queue's lease line,
  *   found through the host (`services.find`), never by name. Installs run with the person's own environment, so the
  *   package manager's cache is used, through the queue's install line when it has one.
+ * - A pick alone only gets its change's head here (`ahead.ts`): git, and nothing that runs the app.
  * - Nothing runs on a timer: a run stops on Stop, on a switch to another change, and when the last page of its
- *   kehikko goes. At most `WARM_MOST` worktrees are kept per repository; the oldest is removed when a newer one is tried.
+ *   kehikko goes. At most `WARM_MOST` worktrees are kept per repository; the oldest goes when a newer one
+ *   is tried, and one whose change is merged or closed goes then. Both only by `settled.ts`: what Try it made, with
+ *   nothing of the person's in it, never while anything uses it.
  */
 
 /** What the work queue offers, from its `work.queue` descriptor: the lines a command goes into, `{command}` in each. */
@@ -50,6 +57,8 @@ export interface TriesOptions {
   queue(project: string): Promise<QueueLines | null>
   /** Told whenever a kehikko's state changes. */
   changed?(key: string): void
+  /** Told when what every kehikko of a project shows changes: what became of a worktree. */
+  told?(project: string): void
   /** How long a process may take to answer before the run is called failed, in ms. */
   readyWithinMs?: number
   /** Where step timings are kept; default Try it's machine-level store (`timings.ts`). */
@@ -59,7 +68,19 @@ export interface TriesOptions {
    * (`messages.tell` to the kehikko's place). Plain text; it only tells.
    */
   report?(project: string, kehikko: string, text: string): Promise<{ sent: boolean; why: string }>
+  /** The host's tracker reading of these refs in a project, as `tracker.get` answers it; null when it cannot be read. */
+  reading?(project: string, refs: readonly string[]): Promise<unknown>
+  /** A line for this module's own log: what the page does not need to say. */
+  said?(line: string): void
+  /** The worktrees the host made for the project's spaces (`checkouts.list`); null when it does not answer. */
+  checkouts?(project: string): Promise<readonly MadeCheckout[] | null>
 }
+
+/**
+ * The files an install reads, at a checkout's root: what runs in place is installed again when one of them changes,
+ * committed or not.
+ */
+const INSTALL_INPUTS = ['package.json', 'bun.lock', 'bun.lockb', 'package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'requirements.txt', 'poetry.lock', 'uv.lock', 'Pipfile.lock', 'Gemfile.lock', 'go.sum', 'Cargo.lock']
 
 /** A step's failure, with the exit code a command ended with. */
 class StepFailed extends Error {
@@ -90,21 +111,51 @@ interface Run {
   repo: string | null
   /** A log line waits to be told with the next ones (`#log`). */
   telling: ReturnType<typeof setTimeout> | null
-  /** The try's checkout, once made: where a failure's fix reads `.env.example` and the stack. */
+  /** The try's checkout, once its place is known: where a failure's fix reads `.env.example` and the stack. */
   dir?: string
   /** The file the recipe in use was read from, when a fix may be written there: the checkout's or the person's own, never the branch's. */
   recipeAt?: string | null
+  /** It runs in the space's own checkout, in place: nothing of Try it's own is recorded or removed there. */
+  inPlace?: boolean
 }
 
 const LOG_MOST = 60
+
+const projectOf = (key: string): string => key.split('\u0000')[0]!
 const READY_EVERY_MS = 500
 
 export class Tries {
   #runs = new Map<string, Run>()
   #next = 1
   readonly #timings: Timings
+  /** One git operation at a time in a worktree, and one fetch at a time of a change. */
+  readonly #turns = new Turns()
+  readonly #ahead: Ahead
+  readonly #settled: Settled
+  /** What uses each change's worktree: a press being carried out (an install outlives Stop), and each process not ended. */
+  #held = new Map<string, number>()
+  /** What became of worktrees in each project, by change: `TryState.gone`. */
+  #gone = new Map<string, Record<string, string>>()
   constructor(readonly options: TriesOptions) {
     this.#timings = options.timings ?? new Timings(options.system)
+    this.#ahead = new Ahead({
+      system: options.system,
+      turns: this.#turns,
+      using: (slug) => [...this.#runs.values()].some((run) => !['idle', 'stopped', 'failed'].includes(run.state.phase) && run.state.change !== null && slugOf(run.state.change) === slug),
+      arrived: (key) => options.changed?.(key),
+      blocked: (dir, sha) => this.#settled.blocked(dir, sha),
+      moved: (dir, change, sha) => this.#settled.moved(dir, change, sha),
+      said: (line) => options.said?.(line),
+    })
+    this.#settled = new Settled({
+      system: options.system,
+      turns: this.#turns,
+      using: (slug) => this.#held.has(slug),
+      reading: async (project, refs) => options.reading?.(project, refs) ?? null,
+      became: (outcome) => this.#became(outcome),
+      open: (project, change) => this.#say(project, keyOf(change), null),
+      said: (line) => options.said?.(line),
+    })
   }
 
   /** The key one kehikko's try is kept under. */
@@ -113,12 +164,72 @@ export class Tries {
   }
 
   state(key: string): TryState {
-    return this.#runs.get(key)?.state ?? IDLE
+    return { ...(this.#runs.get(key)?.state ?? IDLE), fetched: this.#ahead.fetched(key), gone: this.#gone.get(projectOf(key)) ?? {} }
+  }
+
+  /** What is picked on a kehikko now, null for nothing: its head is fetched ahead of a Try, where one was tried before. */
+  pick(project: string, kehikko: string | null, change: Change | null): void {
+    this.#ahead.pick(Tries.key(project, kehikko), project, change)
+  }
+
+  /** When every pick said so far is fetched, or dropped. */
+  picked(): Promise<void> {
+    return this.#ahead.settled()
+  }
+
+  /** The host's tracker reading moved, as a page of this project heard: a tried change it says is merged or closed is cleaned up. */
+  reread(project: string): void {
+    this.#settled.reread(project)
+  }
+
+  /** When every clean-up asked so far is done, or waits for a run to end. */
+  settled(): Promise<void> {
+    return this.#settled.settled()
+  }
+
+  #became({ project, top, slug, change, removed, said }: Outcome): void {
+    if (this.#gone.get(project)?.[keyOf(change)] === said) return
+    this.options.said?.(said)
+    if (removed) {
+      for (const run of this.#runs.values()) {
+        if (run.repo === folderKey(top)) run.state = { ...run.state, warm: run.state.warm.filter((one) => one !== slug) }
+      }
+    }
+    this.#say(project, keyOf(change), said)
+  }
+
+  /** Say what became of a change's worktree on every page of a project; null takes it back. */
+  #say(project: string, change: string, said: string | null): void {
+    const { [change]: before, ...others } = this.#gone.get(project) ?? {}
+    if (before === (said ?? undefined)) return
+    this.#gone.set(project, said === null ? others : { ...others, [change]: said })
+    this.options.told?.(project)
+  }
+
+  /** Something uses a change's worktree until what this returns is called. */
+  #hold(change: Change): () => void {
+    const slug = slugOf(change)
+    this.#held.set(slug, (this.#held.get(slug) ?? 0) + 1)
+    const release = () => {
+      const left = this.#held.get(slug)! - 1
+      if (left > 0) return void this.#held.set(slug, left)
+      /* The last one: still in use until the files it left are looked at. */
+      if (this.#settled.unseen(slug)) return void this.#settled.ended(slug).finally(release)
+      this.#held.delete(slug)
+      this.#settled.freed()
+    }
+    return release
+  }
+
+  /** A process of a run started: its worktree is in use until it has ended, whoever stopped it. */
+  #add(run: Run, child: Child): void {
+    run.children.push(child)
+    if (run.state.change) void child.exited.finally(this.#hold(run.state.change))
   }
 
   /** Every kehikko's try in a project, for an agent's read. */
   inProject(project: string): { kehikko: string; state: TryState }[] {
-    return [...this.#runs.entries()].filter(([key]) => key.split('\u0000')[0] === project).map(([key, run]) => ({ kehikko: key.split('\u0000')[1] ?? '', state: run.state }))
+    return [...this.#runs.entries()].filter(([key]) => projectOf(key) === project).map(([key]) => ({ kehikko: key.split('\u0000')[1] ?? '', state: this.state(key) }))
   }
 
   #set(key: string, run: Run, patch: Partial<TryState>): void {
@@ -174,12 +285,16 @@ export class Tries {
     run.unwatch = null
     for (const child of run.children) child.stop()
     run.children = []
+    /* From here on a file that appears is the person's, also while an install or a process is still ending. */
+    if (run.dir && !run.inPlace) void this.#settled.up(run.dir)
     if (run.state.phase === 'idle' || run.state.phase === 'needs-recipe') return
     this.#set(key, run, { phase: 'stopped', since: this.options.system.now(), why, views: [] })
   }
 
   /** Stop every run: the module is going. */
   stopAll(): void {
+    this.#ahead.drop()
+    this.#settled.close()
     for (const key of this.#runs.keys()) this.stop(key)
   }
 
@@ -195,9 +310,12 @@ export class Tries {
     const { system } = this.options
     const run: Run = { id: this.#next++, state: { ...IDLE, change, phase: 'fetching', since: system.now() }, children: [], ending: false, repo: null, telling: null, unwatch: null, project, kehikko, told: new Set(), personPass }
     this.#runs.set(key, run)
+    const done = this.#hold(change)
+    this.#say(project, keyOf(change), null)
     this.options.changed?.(key)
     try {
-      await this.#go(key, run, project, change)
+      /* However it went, what its steps wrote is looked at now; after a failure, before the person hears of it. */
+      await this.#go(key, run, project, change).finally(() => run.dir && !run.inPlace && this.#settled.up(run.dir))
     } catch (error) {
       if (this.#runs.get(key) === run && !run.ending) {
         for (const child of run.children) child.stop()
@@ -205,6 +323,8 @@ export class Tries {
         this.#set(key, run, { phase: 'failed', since: system.now(), why: error instanceof Error ? error.message : String(error) })
         void this.#report(key, run, 'auto')
       }
+    } finally {
+      done()
     }
   }
 
@@ -229,9 +349,11 @@ export class Tries {
       system.folder(dirname(file))
       system.write(file, recipeText(chosen))
     } else {
-      const ignored = (await system.run(['git', 'check-ignore', '-q', TRY_RECIPE_FILE], { cwd: top })).code === 0
+      /* What runs in the space's worktree gets its recipe there, where that space's work is committed. */
+      const at = run.inPlace && run.dir ? run.dir : top
+      const ignored = (await system.run(['git', 'check-ignore', '-q', TRY_RECIPE_FILE], { cwd: at })).code === 0
       const name = ignored ? TRY_RECIPE_FILES[1] : TRY_RECIPE_FILE
-      const file = join(top, name)
+      const file = join(at, name)
       if (system.exists(file)) return `${name} is already in your checkout.`
       system.folder(dirname(file))
       system.write(file, recipeText(chosen))
@@ -389,6 +511,9 @@ export class Tries {
 
   async #git(args: string[], cwd: string, what: string): Promise<string> {
     const ran = await this.options.system.run(['git', ...args], { cwd })
+    /* Files git will not write over are named above its last word. */
+    const over = /would be overwritten by checkout:\n((?:\t.*\n)+)/.exec(ran.err)?.[1]
+    if (over) throw new Error(`${what}: it would write over ${over.trim().split(/\n\t/).slice(0, 3).join(', ')} in ${cwd}. Move or delete it, then press Try again.`)
     if (ran.code !== 0) throw new Error(`${what}: ${(ran.err || ran.out).trim().split('\n').slice(-1)[0] ?? 'git failed'}`)
     return ran.out.trim()
   }
@@ -398,13 +523,7 @@ export class Tries {
   }
 
   async #remotes(top: string): Promise<Record<string, string>> {
-    const out = await this.#git(['remote', '-v'], top, 'Could not read the remotes')
-    const remotes: Record<string, string> = {}
-    for (const line of out.split('\n')) {
-      const match = /^(\S+)\s+(\S+)\s+\(fetch\)$/.exec(line.trim())
-      if (match) remotes[match[1]!] = match[2]!
-    }
-    return remotes
+    return remotesIn(await this.#git(['remote', '-v'], top, 'Could not read the remotes'))
   }
 
   async #go(key: string, run: Run, project: string, change: Change): Promise<void> {
@@ -414,48 +533,73 @@ export class Tries {
     run.repo = folderKey(top)
     this.#set(key, run, { plan: this.#timings.plan(run.repo), expected: this.#timings.expected(run.repo) })
     const remotes = await this.#remotes(top)
+    const shelf = `${top}-worktrees.noindex`
+    const slug = slugOf(change)
     let sha: string
+    let dir: string
     if (change.local) {
-      /* The space's own branch (2.166.0): as it is in this repository, nothing fetched. */
-      if (!BRANCH.test(change.local.branch)) throw new Error('That is not a branch name.')
-      sha = await this.#git(['rev-parse', '--verify', '--quiet', `refs/heads/${change.local.branch}^{commit}`], top, `There is no branch ${change.local.branch} in ${top}`)
+      /* The space's own checkout, run where it is: nothing fetched, checked out, recorded or removed there. */
+      const here = await this.#here(project, top, change.local)
+      run.inPlace = true
+      run.dir = dir = here.dir
+      this.#set(key, run, { change: { ...change, title: hereSaid(here.here), local: here.here } })
+      this.#log(key, run, `Runs in ${dir}.`)
+      sha = await this.#git(['rev-parse', '--verify', 'HEAD^{commit}'], dir, `${dir} has no commit to run`)
+      this.#set(key, run, { sha })
     } else {
       const remote = remoteFor(remotes, change.host, change.repo)
       if (!remote) throw new Error(`${changeSaid(change)} is in ${change.repo}, and this project's folder is not a clone of it.`)
 
       /* Fetch the head the tracker keeps for the change (forks too), into a ref of our own: no branch moves. */
       const kept = keptRefOf(change)
-      sha = await this.#step(key, run, { key: 'fetch', label: `Fetching ${changeSaid(change)}` }, async () => {
-        await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+${headRefOf(change)}:${kept}`], top, `Could not fetch ${changeSaid(change)}`)
-        return this.#git(['rev-parse', kept], top, 'Could not read the fetched head')
+      sha = await this.#step(key, run, { key: 'fetch', label: `Fetching ${changeSaid(change)}` }, () =>
+        this.#ahead.join(top, change, async () => {
+          await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+${headRefOf(change)}:${kept}`], top, `Could not fetch ${changeSaid(change)}`)
+          return this.#git(['rev-parse', kept], top, 'Could not read the fetched head')
+        }),
+      )
+      if (!this.#live(key, run)) return
+
+      /* Its own worktree, detached at that commit. */
+      this.#set(key, run, { phase: 'checking-out', since: system.now(), sha })
+      dir = join(shelf, slug)
+      run.dir = dir
+      /* One being removed right now is gone first, and made again. From the press on, none is (`#hold`). */
+      await this.#turns.take(dir, async () => undefined)
+      if (system.exists(join(dir, '.git'))) {
+        await this.#step(key, run, { key: 'checkout:move', label: `Moving the worktree to ${sha.slice(0, 7)}` }, () =>
+          this.#turns.take(dir, async () => {
+            const blocked = await this.#settled.pressed(dir, sha)
+            if (blocked) throw new Error(blocked)
+            await this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head')
+            await this.#settled.moved(dir, change, sha)
+          }),
+        )
+      } else {
+        system.folder(shelf)
+        await this.#step(key, run, { key: 'checkout:new', label: `Making the worktree ${slug}` }, () =>
+          this.#turns.take(dir, async () => {
+            await this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, 'Could not make the worktree')
+            await this.#settled.made(dir, change, sha)
+          }),
+        )
+      }
+      /* Touch it, so it reads as the newest; then, beside this Try and never forced, the oldest over the limit goes. */
+      await system.run(['touch', dir], { cwd: top })
+      this.#settled.limit(project, top, slug, WARM_MOST, (warm, line) => {
+        if (line) {
+          this.#log(key, run, line)
+          this.options.said?.(line)
+        }
+        this.#set(key, run, { warm })
       })
     }
-    if (!this.#live(key, run)) return
-
-    /* Its own worktree, detached at that commit. */
-    this.#set(key, run, { phase: 'checking-out', since: system.now(), sha })
-    const shelf = `${top}-worktrees.noindex`
-    const slug = slugOf(change)
-    const dir = join(shelf, slug)
-    if (system.exists(join(dir, '.git'))) {
-      await this.#step(key, run, { key: 'checkout:move', label: `Moving the worktree to ${sha.slice(0, 7)}` }, () =>
-        this.#git(['checkout', '--quiet', '--detach', sha], dir, 'Could not move the worktree to the new head'),
-      )
-    } else {
-      system.folder(shelf)
-      await this.#step(key, run, { key: 'checkout:new', label: `Making the worktree ${slug}` }, () =>
-        this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, 'Could not make the worktree'),
-      )
-    }
-    const warm = await this.#keepWarm(top, shelf, slug)
-    this.#set(key, run, { warm })
     if (!this.#live(key, run)) return
 
     /* The recipe: the branch's own (either committed place), else the person's checkout's, else the one Try it keeps
        for them, else a draft to accept. */
     const places = this.#recipePlaces(dir, top)
     const own = places.reduce<ReturnType<typeof readRecipe>>((found, path) => found ?? readRecipe(system.read(path)), null)
-    run.dir = dir
     if (own === null) {
       /* Read once, now that a change without a recipe is tried: an agent's proposal first, else what the stack says. */
       const draft = this.#proposal(top) ?? detect(gather(this.#looked(dir)))
@@ -490,15 +634,20 @@ export class Tries {
     /* Install, once per commit per checkout, with the person's own environment (the package manager's cache). */
     const scratchHome = join(system.scratchBase, folderKey(top))
     /* Now every step left is known: the plan, for the bar and the guess. */
+    /* What runs in place is installed again when what an install reads changed there, committed or not. */
+    const stamp = run.inPlace ? this.#inputsOf(dir, sha) : sha
+    /* The project folder is the person's main checkout: run with what is there, never installed into. */
+    const ownInstall = run.inPlace && change.local && run.state.change?.local?.at === 'project' ? { ...recipe, install: [] } : recipe
+    if (ownInstall !== recipe && recipe.install.length > 0) this.#log(key, run, 'Nothing is installed in the project folder: it runs with what is there.')
     const installs = (owner: TryRecipe, root: string, home: string, prefix: string): PlannedStep[] => {
-      if (system.read(join(home, 'installed'))?.trim() === (owner === recipe ? sha : within?.sha)) return []
+      if (system.read(join(home, 'installed'))?.trim() === (owner === recipe ? stamp : within?.sha)) return []
       const warmth = system.exists(join(root, 'node_modules')) ? 'warm' : 'cold'
       return owner.install.map((line, at) => ({ key: `${prefix}install:${at}:${warmth}`, label: `Installing: ${line}` }))
     }
     const withinHome = within ? join(scratchHome, `within-${folderKey(within.dir)}`) : ''
     const ahead: PlannedStep[] = [
       ...(within ? installs(within.recipe, within.dir, withinHome, 'within-') : []),
-      ...installs(recipe, dir, join(scratchHome, slug), ''),
+      ...installs(ownInstall, dir, join(scratchHome, slug), ''),
       ...planOf(recipe, within?.recipe ?? null).map((planned) => ({ key: `process:${planned.name}`, label: `Starting ${planned.name}` })),
     ]
     this.#set(key, run, { plan: [...run.state.steps.map(({ key: k, label }) => ({ key: k, label })), ...ahead] })
@@ -516,7 +665,7 @@ export class Tries {
     const caches = (owner: TryRecipe) => cacheEnvOf(owner.cache, tryDir(system.env), run.repo ?? 'repo')
     for (const folder of [...Object.values(caches(recipe)), ...(within ? Object.values(caches(within.recipe)) : [])]) system.folder(folder)
     if (within) await this.#install(key, run, within.recipe, within.dir, within.sha, withinHome, queue, 'within-', withinTools!, caches(within.recipe))
-    await this.#install(key, run, recipe, dir, sha, join(scratchHome, slug), queue, '', ownTools, caches(recipe))
+    await this.#install(key, run, ownInstall, dir, stamp, join(scratchHome, slug), queue, '', ownTools, caches(recipe))
     if (!this.#live(key, run)) return
 
     /* Start every process in order on one scratch: in ONE lease with every port when the queue can (2.170.0), else
@@ -600,7 +749,7 @@ export class Tries {
     const label = `Try ${changeSaid(facts.change).slice(0, 60)}`
     const line = leaseLineFor(facts.lease, { command: `sh ${quoted(at('try.sh'))}`, label, ports: parts.length, personPass: run.personPass, ...(facts.queue.personFlag ? { personFlag: facts.queue.personFlag } : {}), quote: quoted })
     const child = system.start(line, { cwd: runDir, env: system.env, line: (text) => this.#log(key, run, text) })
-    run.children.push(child)
+    this.#add(run, child)
     void child.exited.then((code) => {
       if (!this.#live(key, run) || !run.children.includes(child)) return
       run.children = []
@@ -664,27 +813,6 @@ export class Tries {
     return false
   }
 
-  /** Keep this worktree warm, and remove the ones that fell off: their worktree, packages and scratch. */
-  async #keepWarm(top: string, shelf: string, slug: string): Promise<string[]> {
-    const { system } = this.options
-    const tried = system
-      .folders(shelf)
-      .filter((one) => TRIED_FOLDER.test(one.name) && one.name !== slug)
-      .sort((a, b) => b.at - a.at)
-      .map((one) => one.name)
-    const { list, dropped } = warmAfter(tried, slug, WARM_MOST)
-    for (const name of dropped) {
-      /* Never one a run elsewhere is using. */
-      const inUse = [...this.#runs.values()].some((run) => run.children.length > 0 && run.state.change !== null && slugOf(run.state.change) === name)
-      if (inUse) continue
-      const gone = await system.run(['git', 'worktree', 'remove', '--force', join(shelf, name)], { cwd: top })
-      if (gone.code === 0) system.remove(join(system.scratchBase, folderKey(top), name))
-    }
-    /* Touch it, so it reads as the newest. */
-    await system.run(['touch', join(shelf, slug)], { cwd: top })
-    return list
-  }
-
   async #within(top: string, remotes: Record<string, string>, shelf: string, change: Change, within: NonNullable<TryRecipe['within']>): Promise<{ recipe: TryRecipe; dir: string; sha: string }> {
     const { system } = this.options
     const name = `try-within-${within.repo.replace(/[^A-Za-z0-9]+/g, '-').toLowerCase()}-${within.ref.replace(/[^A-Za-z0-9]+/g, '-')}`
@@ -696,7 +824,7 @@ export class Tries {
       const kept = `refs/kehikot-try/within-${within.ref.replace(/[^A-Za-z0-9]+/g, '-')}`
       await this.#git(['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', remote, `+refs/heads/${within.ref}:${kept}`], top, `Could not fetch ${within.repo} ${within.ref}`)
       sha = await this.#git(['rev-parse', kept], top, 'Could not read it')
-      if (system.exists(join(dir, '.git'))) await this.#git(['checkout', '--quiet', '--detach', sha], dir, `Could not move ${within.repo}`)
+      if (system.exists(join(dir, '.git'))) await this.#git(['checkout', '--quiet', '--no-overwrite-ignore', '--detach', sha], dir, `Could not move ${within.repo}`)
       else await this.#git(['worktree', 'add', '--quiet', '--detach', dir, sha], top, `Could not check out ${within.repo}`)
     } else {
       /* A clone without the history's contents (blobless), kept beside the tries and reused. */
@@ -706,13 +834,49 @@ export class Tries {
       }
       await this.#git(['fetch', '--quiet', '--no-tags', 'origin', `+refs/heads/${within.ref}:refs/kehikot-try/within`], dir, `Could not fetch ${within.repo} ${within.ref}`)
       sha = await this.#git(['rev-parse', 'refs/kehikot-try/within'], dir, 'Could not read it')
-      await this.#git(['checkout', '--quiet', '--detach', sha], dir, `Could not check out ${within.repo}`)
+      await this.#git(['checkout', '--quiet', '--no-overwrite-ignore', '--detach', sha], dir, `Could not check out ${within.repo}`)
     }
     const read = readRecipe(system.read(join(dir, TRY_RECIPE_FILE)))
     if (read === null) throw new Error(`${within.repo} at ${within.ref} has no ${TRY_RECIPE_FILE}, so there is nothing to try this inside.`)
     if (!read.ok) throw new Error(`${within.repo}: ${read.why}`)
     if (read.recipe.within) throw new Error(`${within.repo} is itself tried inside another app; one level is all Try it starts.`)
     return { recipe: read.recipe, dir, sha }
+  }
+
+  /**
+   * Where the space's own checkout is: the worktree the host made for this space in the project's own repository
+   * (`checkouts.list`), when it is there and is a worktree of that repository; else the project folder. Never a folder
+   * the page names.
+   */
+  async #here(project: string, top: string, asked: Here): Promise<{ dir: string; here: Here }> {
+    const { system } = this.options
+    const same = (one: readonly string[]) => one.length === asked.ids.length && one.every((id, at) => id === asked.ids[at])
+    const listed = asked.ids.length > 0 ? await (this.options.checkouts?.(project) ?? Promise.resolve(null)).catch(() => null) : []
+    if (listed === null) this.options.said?.(`Kehikot did not say which worktree it made for ${asked.ids.join('/')}, so the project folder runs.`)
+    const made = listed ?? []
+    const mine = made.find((one) => same(one.space) && one.repository === '.' && !one.finished && system.exists(join(one.folder, '.git')))
+    if (mine) {
+      const common = async (dir: string) => (await this.options.system.run(['git', 'rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: dir })).out.trim()
+      if ((await common(mine.folder)) === (await common(top))) {
+        const branch = await this.#branchOf(mine.folder)
+        return { dir: mine.folder, here: { space: asked.space, ids: asked.ids, at: 'worktree', ...(branch ? { branch } : {}) } }
+      }
+    }
+    const branch = await this.#branchOf(top)
+    return { dir: top, here: { space: asked.space, ids: asked.ids, at: 'project', ...(branch ? { branch } : {}) } }
+  }
+
+  /** The branch checked out in a folder; null when it is detached. */
+  async #branchOf(dir: string): Promise<string | null> {
+    const ran = await this.options.system.run(['git', 'symbolic-ref', '--quiet', '--short', 'HEAD'], { cwd: dir })
+    return ran.code === 0 && ran.out.trim() ? ran.out.trim() : null
+  }
+
+  /** The commit and what the files an install reads say now, as one stamp. */
+  #inputsOf(dir: string, sha: string): string {
+    const hash = createHash('sha256')
+    for (const name of INSTALL_INPUTS) hash.update(`${name}\0${this.options.system.read(join(dir, name)) ?? ''}\0`)
+    return `${sha}:${hash.digest('hex').slice(0, 16)}`
   }
 
   /** The version managers the person has, found once per try in their own environment. */
@@ -724,6 +888,19 @@ export class Tries {
       return path.startsWith('/') ? path : null
     }
     return { mise: await where('mise'), asdf: await where('asdf') }
+  }
+
+  /**
+   * Refuse a change that brings `node_modules` (the root's or a package's) as a link out of its checkout: bun and pnpm install
+   * through such a link, and `npm ci` empties what it points at, which may be the person's own checkout.
+   */
+  async #ownPackages(dir: string): Promise<void> {
+    const listed = await this.#git(['ls-files', '-s', '-z', '--', ':(glob)**/node_modules'], dir, 'Could not read the files of the change')
+    const links = listed.split('\0').flatMap((line) => /^120000 [^\t]*\t(.*)$/s.exec(line)?.[1] ?? [])
+    for (const path of links) {
+      const to = this.options.system.leadsOut(join(dir, path), dir)
+      if (to) throw new Error(`Nothing was installed: ${path} is a link to ${to}, outside this try, and an install would change what is there. Remove that link from the branch.`)
+    }
   }
 
   async #install(
@@ -741,6 +918,7 @@ export class Tries {
     const { system } = this.options
     const stamp = join(home, 'installed')
     if (system.read(stamp)?.trim() === sha) return
+    await this.#ownPackages(dir)
     const warmth = system.exists(join(dir, 'node_modules')) ? 'warm' : 'cold'
     for (const [at, line] of recipe.install.entries()) {
       if (!this.#live(key, run)) return
@@ -799,7 +977,7 @@ export class Tries {
       line = `PORT=${port} ${command}`
     }
     const child = system.start(line, { cwd: root, env: system.env, line: (text) => this.#log(key, run, `${name}: ${text}`) })
-    run.children.push(child)
+    this.#add(run, child)
     void child.exited.then((code) => {
       if (!this.#live(key, run) || !run.children.includes(child)) return
       for (const other of run.children) if (other !== child) other.stop()

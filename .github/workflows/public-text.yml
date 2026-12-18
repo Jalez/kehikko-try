@@ -1,0 +1,19 @@
+# The text of a pull request is public. This fails one whose title, description, commit messages or added lines have a
+# path that names a person's home or another project's folder on their computer, also when only the description is
+# edited. The shared workflow finds it by shape, never by a list of names, and says where it is without repeating it.
+# It runs AFTER the text is public, and a project's bare name, with no path, passes it.
+name: public-text
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  public-text:
+    uses: Jalez/kehikko-desktop/.github/workflows/public-text.yml@main
+    with:
+      # A path that is found fails, and so does a text that could not be read.
+      fail: true

@@ -10,8 +10,8 @@ const quiet = { run: async () => ({ code: 0, out: '', err: '' }), now: () => 0, 
 describe('the manifest', () => {
   test('asks only for what it calls; follows the selection and the tracker', () => {
     expect(DECLARED.id).toBe(ID)
-    expect(DECLARED.declares?.uses).toEqual(['trackers:read', 'address:open', 'services:read', 'agents:message', 'location:set'])
-    expect(DECLARED.reacts).toEqual(['selection', 'tracker'])
+    expect(DECLARED.declares?.uses).toEqual(['trackers:read', 'address:open', 'services:read', 'agents:message', 'location:set', 'checkouts:read'])
+    expect(DECLARED.reacts).toEqual(['selection', 'tracker', 'content'])
   })
 })
 
@@ -33,7 +33,7 @@ describe('the doors', () => {
   })
 
   test('every write needs the page’s ticket', async () => {
-    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report', '/api/hunks']) {
+    for (const path of ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/checklist', '/api/checklist/answer', '/api/file', '/api/folder', '/api/report', '/api/hunks', '/api/pick', '/api/reread']) {
       const reply = await answer('POST', path, new URLSearchParams(), { project: '/p/app' }, null)
       expect(reply!.status).toBe(403)
     }
@@ -44,6 +44,32 @@ describe('the doors', () => {
     expect((await asked({ tracker: 'github', number: 'x' }))!.status).toBe(400)
     const reply = await asked({ tracker: 'github', host: 'github.com', repo: 'Jalez/app', number: 7, headSha: 'a'.repeat(40), baseBranch: 'main' })
     expect(reply).toEqual({ status: 200, body: { ok: true, hunks: null } })
+  })
+
+  test('the page says what is picked; nothing is fetched for a pick whose head is not a commit', async () => {
+    const said: unknown[] = []
+    const tries = new Tries({ system: quiet, queue: async () => null })
+    tries.pick = (_project, _kehikko, change) => void said.push(change?.headSha ?? null)
+    useTries(tries)
+    const pick = (change: unknown) => answer('POST', '/api/pick', new URLSearchParams(), { project: '/p/app', kehikko: 'main', change }, TICKET)
+    const seven = { ref: 'gh#7', tracker: 'github', host: 'github.com', repo: 'Jalez/app', number: 7, title: 'Seven', url: '', state: 'open' }
+    expect((await pick({ ...seven, headSha: 'a'.repeat(40) }))!.status).toBe(200)
+    expect((await pick(null))!.status).toBe(200)
+    expect((await pick({ ...seven, headSha: '--upload-pack=x' }))!.status).toBe(400)
+    expect((await pick(seven))!.status).toBe(400)
+    expect(said).toEqual(['a'.repeat(40), null])
+    useTries(new Tries({ system: quiet, queue: async () => null }))
+  })
+
+  test('the page says the tracker reading moved, and nothing of what it says: the server asks the host', async () => {
+    const said: unknown[][] = []
+    const tries = new Tries({ system: quiet, queue: async () => null })
+    tries.reread = (...args: unknown[]) => void said.push(args)
+    useTries(tries)
+    const reply = await answer('POST', '/api/reread', new URLSearchParams(), { project: '/p/app', kehikko: 'main', rows: [{ ref: 'gh#7', state: 'merged' }] }, TICKET)
+    expect(reply!.status).toBe(200)
+    expect(said).toEqual([['/p/app']])
+    useTries(new Tries({ system: quiet, queue: async () => null }))
   })
 
   test('state needs an absolute project', async () => {

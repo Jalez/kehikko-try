@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 
 import type { TrackerRow } from 'kehikot-module-protocol'
 
-import { TRIED_FOLDER, branchTarget, changeOf, headRefOf, keptRefOf, moved, pickOf, remoteFor, remoteForRepo, remoteIs, slugOf } from '../engine/refs.ts'
+import { TRIED_FOLDER, changeOf, headRefOf, keptRefOf, moved, pickOf, remoteFor, remoteForRepo, remoteIs, slugOf } from '../engine/refs.ts'
 
 const row = (over: Partial<TrackerRow>): TrackerRow =>
   ({
@@ -68,13 +68,7 @@ describe('where its head is', () => {
     expect(keptRefOf({ tracker: 'github', number: 91 })).toBe('refs/kehikot-try/gh-91')
   })
 
-  test('the space’s branch as a target: its own folder, key and words', async () => {
-    const { changeSaid } = await import('../engine/state.ts')
-    const { keyOf } = await import('../engine/refs.ts')
-    const branch = branchTarget('space/Auth_flow', 'Auth')
-    expect(slugOf(branch)).toBe('try-br-space-auth-flow')
-    expect(keyOf(branch)).toBe('branch:space/Auth_flow')
-    expect(changeSaid(branch)).toBe('Auth: branch space/Auth_flow')
+  test('a tried worktree’s folder name, and none other', () => {
     expect(TRIED_FOLDER.test('try-br-space-auth-flow')).toBe(true)
     expect(TRIED_FOLDER.test('try-gh-12')).toBe(true)
     expect(TRIED_FOLDER.test('agent-12')).toBe(false)

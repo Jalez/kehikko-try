@@ -122,6 +122,10 @@ function fake(options: { recipe?: string | null; packageJson?: string; exitOn?: 
     read: (path) => files.get(path) ?? null,
     write: (path, text) => void files.set(path, text),
     exists: (path) => files.has(path) || folders.has(path),
+    leadsOut: () => null,
+    real: (path) => path,
+    look: () => null,
+    names: () => [],
     folder: (path) => void (folders.has(path) || folders.set(path, clock)),
     remove: (path) => {
       files.delete(path)
@@ -204,7 +208,7 @@ describe('a try', () => {
     expect(computer.ran.filter((one) => one.argv.join(' ').includes('worktree add')).length).toBe(1)
   })
 
-  test('a switch stops what ran; two are kept warm and the oldest is removed', async () => {
+  test('a switch stops what ran, and forces no worktree away (what is kept: limit.test.ts)', async () => {
     const computer = fake()
     const { tries } = engine(computer)
     await tries.try(TOP, 'main', change)
@@ -212,9 +216,8 @@ describe('a try', () => {
     await tries.try(TOP, 'main', { ...change, ref: 'gh#8', number: 8 })
     expect(await Promise.race([first[0]!.child.exited, Promise.resolve('running')])).toBeNull()
     await tries.try(TOP, 'main', { ...change, ref: 'gh#9', number: 9 })
-    const removed = computer.ran.filter((one) => one.argv.join(' ').includes('worktree remove')).map((one) => one.argv.at(-1))
-    expect(removed).toEqual([`${TOP}-worktrees.noindex/try-gh-7`])
-    expect(tries.state(KEY).warm).toEqual(['try-gh-9', 'try-gh-8'])
+    await tries.settled()
+    expect(computer.ran.some((one) => one.argv.join(' ').includes('worktree remove'))).toBe(false)
   })
 
   test('Stop stops every process and keeps the worktree', async () => {
@@ -256,31 +259,6 @@ describe('a try', () => {
     expect(tries.state(KEY).phase).toBe('failed')
     expect(tries.state(KEY).why).toContain('not a clone of it')
     expect(computer.ran.some((one) => one.argv[1] === 'fetch')).toBe(false)
-  })
-})
-
-describe('the space’s own branch (protocol 2.166.0)', () => {
-  test('tried as it is in the repository: nothing fetched, its own worktree, kept warm like a change', async () => {
-    const { branchTarget } = await import('../engine/refs.ts')
-    const computer = fake()
-    const { tries } = engine(computer)
-    await tries.try(TOP, 'main', branchTarget('space/auth', 'Auth'))
-    const state = tries.state(KEY)
-    expect(state.phase).toBe('running')
-    expect(state.sha).toBe('d'.repeat(40))
-    const git = computer.ran.filter((one) => one.argv[0] === 'git').map((one) => one.argv.slice(1).join(' '))
-    expect(git.some((line) => line.startsWith('fetch'))).toBe(false)
-    expect(git).toContain(`worktree add --quiet --detach ${TOP}-worktrees.noindex/try-br-space-auth ${'d'.repeat(40)}`)
-    expect(state.warm).toEqual(['try-br-space-auth'])
-  })
-
-  test('a branch that is not there fails with why', async () => {
-    const { branchTarget } = await import('../engine/refs.ts')
-    const computer = fake()
-    const { tries } = engine(computer)
-    await tries.try(TOP, 'main', branchTarget('space/gone', 'Gone'))
-    expect(tries.state(KEY).phase).toBe('failed')
-    expect(tries.state(KEY).why).toContain('There is no branch space/gone')
   })
 })
 

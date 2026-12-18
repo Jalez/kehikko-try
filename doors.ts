@@ -1,10 +1,11 @@
 import { isAbsolute } from 'node:path'
 
 import { askHost, establishBuild, mintTicket, refuseTicket, type Reply, type Stream } from 'kehikot-module-protocol/serve'
-import { KEHIKKO_KEY, PRESS_PASS, manifestSchema, serviceDescriptor, type Manifest } from 'kehikot-module-protocol'
+import { checklistAnswerParams, checkoutsListResult, KEHIKKO_KEY, type MadeCheckout, PRESS_PASS, manifestSchema, serviceDescriptor, type Manifest } from 'kehikot-module-protocol'
 
 import { DECLARED, ID, VERSION } from './manifest.ts'
 import { changeSchema, proposalSchema, readTry, TRY_TOOLS, type Tool } from './server/door.ts'
+import { WIRE, answerLine, readChecklist, type ChecklistWire } from './server/checklist.ts'
 import { readHunks, type HunkChange } from './server/hunks.ts'
 import { realSystem, type System } from './server/system.ts'
 import { Tries, type QueueLines } from './server/tries.ts'
@@ -14,8 +15,10 @@ import { Tries, type QueueLines } from './server/tries.ts'
  * `run()` in serve.ts are the only things that touch a socket, which is what lets the tests call these directly.
  *
  * - `GET /api/state` and the stream `/api/events`: one kehikko's try, as `TryState`.
- * - `POST /api/try`, `/api/stop`, `/api/accept`, `/api/seen`, `/api/notes`: the person's presses, each with the
- *   page's ticket. No agent reaches them: the MCP door only reads.
+ * - `POST /api/try`, `/api/stop`, `/api/accept`, `/api/seen`, `/api/checklist/answer`: the person's presses, each with
+ *   the page's ticket. No agent reaches them: the MCP door only reads.
+ * - `POST /api/pick`: what is picked, which only gets its head fetched (`server/ahead.ts`).
+ * - `POST /api/reread`: the host's tracker reading moved. What it says is asked of the host here, never taken from the page.
  * - When the last page of a kehikko goes (its stream closes), what runs for it is stopped.
  */
 
@@ -68,10 +71,31 @@ export async function reportTo(project: string, kehikko: string, text: string): 
   return said.outcome === 'sent' ? { sent: true, why: '' } : { sent: false, why: said.why || 'Kehikot did not send it.' }
 }
 
-let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell, report: reportTo })
-let system: System = tries.options.system
+/** What the host's one tracker reading says of these refs now; null when the host does not answer. Nothing is fetched for it. */
+async function readingOf(project: string, refs: readonly string[]): Promise<unknown> {
+  const read = await askHost('tracker.get', { refs: [...refs] }, { module: ID, project })
+  return read.ok ? read.data : null
+}
 
-function tell(key: string): void {
+/** The worktrees the host made for the project's spaces (`checkouts.list`); null when it does not answer. */
+export async function checkoutsOf(project: string): Promise<readonly MadeCheckout[] | null> {
+  const read = await askHost('checkouts.list', {}, { module: ID, project })
+  if (!read.ok) return null
+  const parsed = checkoutsListResult.safeParse(read.data)
+  return parsed.success ? parsed.data.checkouts : null
+}
+
+let tries = new Tries({ system: realSystem(), queue: queueFor, changed: tell, told: tellProject, reading: readingOf, checkouts: checkoutsOf, report: reportTo, said: (line) => console.log(`${new Date().toISOString()} ${line}`) })
+let system: System = tries.options.system
+let wire: ChecklistWire = WIRE
+
+/** Every open page of a project. */
+export function tellProject(project: string): void {
+  for (const key of watchers.keys()) if (key.startsWith(Tries.key(project, null))) tell(key)
+}
+
+/** Every open page of a kehikko: its try's state. */
+export function tell(key: string): void {
   const state = tries.state(key)
   for (const emit of watchers.get(key) ?? []) emit(state)
 }
@@ -81,6 +105,11 @@ export function useTries(made: Tries): void {
   tries = made
   system = made.options.system
   watchers.clear()
+}
+
+/** For tests: a checklist keeper of their own. */
+export function useChecklistWire(made: ChecklistWire): void {
+  wire = made
 }
 
 export function stopEverything(): void {
@@ -155,6 +184,7 @@ export const stream: Stream = (method, path, query, emit) => {
       set.delete(emit)
       if (set.size === 0) {
         watchers.delete(key)
+        tries.pick(place.project, place.kehikko, null)
         tries.stop(key, 'Stopped when the kehikko closed. Its worktree is kept warm, so Try again is quick.')
       }
     },
@@ -182,7 +212,7 @@ export async function answer(
     return ok({ ok: true, state: tries.state(Tries.key(place.project, place.kehikko)) })
   }
 
-  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/notes', '/api/file', '/api/folder', '/api/report', '/api/hunks'].includes(path)) {
+  if (method === 'POST' && ['/api/try', '/api/stop', '/api/accept', '/api/fix', '/api/seen', '/api/file', '/api/folder', '/api/report', '/api/hunks', '/api/pick', '/api/reread', '/api/checklist', '/api/checklist/answer'].includes(path)) {
     const refused = refuseTicket(ticket, TICKET)
     if (refused) return refused
     if (!body) return bad('That was not a request.')
@@ -192,7 +222,7 @@ export async function answer(
 
     if (path === '/api/try') {
       const change = changeSchema.safeParse(body.change)
-      if (!change.success) return bad('Say which pull or merge request to try.')
+      if (!change.success) return bad('Say which pull or merge request, or which space, to try.')
       /* The host's pass for the person's own press (protocol 2.170.0), kept for the lease: Queue asks the host about it. */
       const personPass = typeof body.personPass === 'string' && PRESS_PASS.test(body.personPass) ? body.personPass : null
       void tries.try(place.project, place.kehikko, change.data, personPass)
@@ -203,6 +233,18 @@ export async function answer(
       const change = hunkChangeOf(body.change)
       if (!change) return bad('Say which pull or merge request.')
       return ok({ ok: true, ...(await readHunks(system, place.project, change)) })
+    }
+    /* What is picked now, or nothing: its head is fetched ahead of a Try, in a repository tried before. Nothing is started. */
+    if (path === '/api/pick') {
+      const change = body.change === null ? null : changeSchema.safeParse(body.change)
+      if (change && (!change.success || !/^[0-9a-f]{40,64}$/.test(change.data.headSha ?? ''))) return bad('Say which pull or merge request is picked, and its head commit.')
+      tries.pick(place.project, place.kehikko, change?.data ?? null)
+      return ok({ ok: true })
+    }
+    /* The host's tracker reading moved: tried changes that are merged or closed by it are cleaned up (`server/settled.ts`). */
+    if (path === '/api/reread') {
+      tries.reread(place.project)
+      return ok({ ok: true })
     }
     if (path === '/api/stop') {
       tries.stop(key, 'Stopped. Its worktree is kept warm, so Try again is quick.')
@@ -243,20 +285,22 @@ export async function answer(
       tries.seen(key, body.moved === true)
       return ok({ ok: true })
     }
-    /* /api/notes: the person's Send. The words go to the change as one comment, through their own gh or glab. */
-    const state = tries.state(key)
-    const text = typeof body.text === 'string' ? body.text.trim() : ''
-    if (!state.change) return bad('Nothing is being tried, so there is no change to send notes to.')
-    if (!text) return bad('Write a note first.')
-    if (text.length > 20_000) return bad('A note is at most 20000 characters.')
-    const change = state.change
-    const argv =
-      change.tracker === 'github'
-        ? ['gh', 'pr', 'comment', String(change.number), '--repo', change.repo, '--body', text]
-        : ['glab', 'mr', 'note', String(change.number), '--repo', change.repo, '--message', text]
-    const sent = await system.run(argv, { cwd: place.project, env: system.env })
-    if (sent.code !== 0) return bad(`The note was not sent: ${(sent.err || sent.out).trim().split('\n').slice(-1)[0] ?? 'the command failed'}.`, 502)
-    return ok({ ok: true })
+    /*
+     * The person's standing checklist for the change shown (server/checklist.ts), and their answer to one line. The keeper
+     * records the answer as the person's on this server's word, so this is the one way to it: the page's ticket was
+     * checked above, and the MCP door has no tool that answers.
+     */
+    if (path === '/api/checklist') {
+      const { ref, type } = body
+      if (typeof ref !== 'string' || !ref || ref.length > 200 || (type !== 'pr' && type !== 'mr')) return bad('Say which pull or merge request.')
+      const got = await readChecklist(place, ref, type, wire)
+      return got.ok ? ok({ ok: true, checklist: got.said }) : bad(got.why, 502)
+    }
+    const answered = checklistAnswerParams.safeParse(body)
+    if (!answered.success) return bad('Say which line, and the answer: working, passed, failed, na, or null to take it back.')
+    const { project: _project, ...line } = answered.data
+    const got = await answerLine(place, line, wire)
+    return got.ok ? ok({ ok: true, checklist: got.said }) : bad(got.why, 409)
   }
 
   if (path.startsWith('/api/')) return bad('Not here.', 404)

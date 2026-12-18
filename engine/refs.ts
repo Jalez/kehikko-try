@@ -24,28 +24,40 @@ export interface Change {
   /** The repository the head lives in, when it is a fork's. */
   fork?: string
   /**
-   * Not a change but the space's own branch (protocol 2.166.0, `context.space.branch`), in the project's own
-   * repository: tried from the branch as it is there, with nothing fetched.
+   * Not a change but the space's own checkout, run where it is: its worktree as the host made it (`checkouts.list`),
+   * or the project folder at Root and for a space with none. Nothing is fetched, checked out or committed there.
+   * `ids` is the space's path of ids (`[]` at Root). `at` and `branch` are the server's word once it has looked;
+   * before that, the page's guess from `context.space.branch`.
    */
-  local?: { branch: string; space: string }
+  local?: Here
+}
+
+/** Where the space's own checkout is, and what is said of it. */
+export interface Here {
+  /** The space's name, for a person; '' at Root. */
+  space: string
+  /** The space's path of ids; `[]` at Root. */
+  ids: string[]
+  branch?: string
+  /** `worktree`: the space's own worktree. `project`: the project folder (Root, or a space with no worktree). */
+  at?: 'worktree' | 'project'
 }
 
 /** A branch's name as a target and a folder name may carry it. */
 export const BRANCH = /^[A-Za-z0-9._/-]{1,255}$/
 
-/** The space's own branch as something to try (2.166.0). `space` is its name, for a person. */
-export function branchTarget(branch: string, space: string): Change {
-  return {
-    ref: `branch:${branch}`,
-    tracker: 'github',
-    host: '',
-    repo: '',
-    number: 0,
-    title: space ? `${space}: branch ${branch}` : `Branch ${branch}`,
-    url: '',
-    state: 'open',
-    local: { branch, space },
-  }
+/** The one plain line that says where the app runs from when no change is picked. */
+export function hereSaid(here: Here): string {
+  const branch = here.branch ? `, branch ${here.branch}` : ''
+  if (here.at === 'worktree') return `This space's worktree${branch}`
+  if (here.ids.length > 0) return `The project folder${branch} (this space has no worktree)`
+  return `The project folder${branch}`
+}
+
+/** The space's own checkout as something to try. Before the server looks: a worktree when the space has a branch (2.166.0). */
+export function hereTarget(ids: readonly string[], space: string, branch: string | null): Change {
+  const here: Here = { space, ids: [...ids], ...(branch && ids.length > 0 ? { branch, at: 'worktree' as const } : { at: 'project' as const }) }
+  return { ref: `here:${ids.join('/')}`, tracker: 'github', host: '', repo: '', number: 0, title: hereSaid(here), url: '', state: 'open', local: here }
 }
 
 export function changeOf(row: TrackerRow): Change | null {
@@ -101,13 +113,14 @@ function unique(changes: Change[]): Change[] {
 
 /** One change whatever ref spelled it: `github.com/owner/repo#12`. */
 export function keyOf(change: Pick<Change, 'host' | 'repo' | 'number' | 'local'>): string {
-  if (change.local) return `branch:${change.local.branch}`
+  if (change.local) return `here:${change.local.ids.join('/')}`
   return `${change.host}/${change.repo}#${change.number}`
 }
 
 /** The worktree's folder name for a change: `try-gh-12`, `try-gl-340`. Only letters, digits and dashes. */
 export function slugOf(change: Pick<Change, 'tracker' | 'number' | 'local'>): string {
-  if (change.local) return `try-br-${change.local.branch.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'branch'}`
+  /* Never a name a tried worktree has (`TRIED_FOLDER`): what runs in place is not Try it's to remove. */
+  if (change.local) return `here-${change.local.ids.join('-').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'root'}`
   return `try-${change.tracker === 'github' ? 'gh' : 'gl'}-${change.number}`
 }
 
@@ -148,6 +161,16 @@ export function remoteIs(url: string, host: string, repo: string): boolean {
   }
   const clean = path.replace(/^\/+/, '').replace(/\.git$/, '').replace(/\/+$/, '')
   return at.toLowerCase() === host.toLowerCase() && clean.toLowerCase() === repo.toLowerCase()
+}
+
+/** The remotes `git remote -v` lists: name → fetch address. */
+export function remotesIn(listed: string): Record<string, string> {
+  const remotes: Record<string, string> = {}
+  for (const line of listed.split('\n')) {
+    const match = /^(\S+)\s+(\S+)\s+\(fetch\)$/.exec(line.trim())
+    if (match) remotes[match[1]!] = match[2]!
+  }
+  return remotes
 }
 
 /**
