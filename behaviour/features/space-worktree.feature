@@ -33,6 +33,13 @@ Feature: Try it runs the space’s own worktree when nothing is picked
     Then the app runs from the space’s worktree again
 
   @UC-TRY-2
+  Scenario: The start my showing makes is mine
+    Given Kehikot hands Try it a pass for my showing of it
+    When I show Try it in Auth with nothing picked
+    Then it starts with that pass, so its lease is counted as mine
+    And the pass is spent: a start after it carries none
+
+  @UC-TRY-2
   Scenario: A Stop holds until I show Try it again
     Given Try it runs the app from the Auth space’s worktree
     When I press Stop
