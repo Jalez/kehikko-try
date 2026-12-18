@@ -61,6 +61,10 @@ class TryWorld implements World {
   #page: RenderResult | null = null
   #closes: (() => void)[] = []
   said: string[] = []
+  /** What the page asked the server to start, in order. */
+  started: Record<string, unknown>[] = []
+  /** The host's pass for the showing, as the page holds it (`kehikot.visible`, protocol 2.199.0). */
+  shownPass = { current: null as string | null }
   space = SPACES.Root!
   selection: string[] = []
   visible = false
@@ -125,6 +129,7 @@ class TryWorld implements World {
         return close
       },
       post: async (path, body) => {
+        if (path === 'api/try') this.started.push(body)
         const got = await reply(path, body)
         return got.status === 200 ? null : String((got.body as { error?: string }).error)
       },
@@ -158,7 +163,7 @@ class TryWorld implements World {
   #server: Server | null = null
   async draw(): Promise<void> {
     this.#server ??= this.server()
-    const screen = <Screen host={this.host()} server={this.#server} />
+    const screen = <Screen host={this.host()} server={this.#server} shownPass={this.shownPass} />
     await act(async () => {
       if (this.#page) this.#page.rerender(screen)
       else this.#page = render(screen)
@@ -293,6 +298,25 @@ feature<TryWorld>({
       }),
       then('the app runs from the space’s worktree again', async (w) => {
         if ((await w.page()) !== 'auth') throw new Error('It is not the worktree’s app.')
+      }),
+    ]),
+    scenario('The start my showing makes is mine', { covers: ['UC-TRY-2'] }, [
+      given('Kehikot hands Try it a pass for my showing of it', (w) => void (w.shownPass.current = 'P'.repeat(32))),
+      when('I show Try it in Auth with nothing picked', (w) => show(w, 'Auth')),
+      then('it starts with that pass, so its lease is counted as mine', async (w) => {
+        await w.until('running')
+        const first = w.started[0]
+        if (first?.personPass !== 'P'.repeat(32)) throw new Error(`It started with ${JSON.stringify(first?.personPass)}.`)
+      }),
+      and('the pass is spent: a start after it carries none', async (w) => {
+        await w.server().post('api/stop', { project: w.project, kehikko: 'main' })
+        await w.until('stopped')
+        w.visible = false
+        await w.draw()
+        w.visible = true
+        await w.draw()
+        await w.until('running')
+        if (w.started.length !== 2 || 'personPass' in w.started[1]!) throw new Error(`The second start carried ${JSON.stringify(w.started[1])}.`)
       }),
     ]),
     scenario('A Stop holds until I show Try it again', { covers: ['UC-TRY-2'] }, [
