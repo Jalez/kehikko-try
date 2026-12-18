@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "install": ["bun install --frozen-lockfile"],
+  "within": { "repo": "Jalez/kehikko", "ref": "main" },
+  "processes": [
+    {
+      "name": "module",
+      "start": "bunx vite",
+      "port": "PORT",
+      "ready": "/healthz",
+      "env": { "KEHIKOT_ORIGINS": "{origin:within.web}" }
+    }
+  ],
+  "views": [
+    { "name": "In Kehikot", "process": "within.web" },
+    { "name": "Page alone", "process": "module", "path": "/app", "paths": ["src/**", "engine/**"] }
+  ]
+}
