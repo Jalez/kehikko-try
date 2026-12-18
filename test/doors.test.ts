@@ -10,7 +10,7 @@ const quiet = { run: async () => ({ code: 0, out: '', err: '' }), now: () => 0, 
 describe('the manifest', () => {
   test('asks only for what it calls; follows the selection and the tracker', () => {
     expect(DECLARED.id).toBe(ID)
-    expect(DECLARED.declares?.uses).toEqual(['trackers:read', 'address:open', 'services:read', 'agents:message', 'location:set'])
+    expect(DECLARED.declares?.uses).toEqual(['trackers:read', 'address:open', 'services:read', 'agents:message', 'location:set', 'checkouts:read'])
     expect(DECLARED.reacts).toEqual(['selection', 'tracker', 'content'])
   })
 })

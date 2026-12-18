@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { tryRecipeSchema } from 'kehikot-module-protocol'
+import { LIMITS, SPACE_ID, tryRecipeSchema } from 'kehikot-module-protocol'
 
 import { recipeText, type Draft } from '../engine/recipe.ts'
 import { changeSaid, lineSaid, stateSaid, type TryState } from '../engine/state.ts'
@@ -74,8 +74,14 @@ export const changeSchema = z.object({
   lastPushAt: z.string().max(40).optional(),
   headSha: z.string().regex(/^[0-9a-f]{7,64}$/).optional(),
   fork: z.string().max(255).optional(),
-  /** 2.166.0: the space's own branch, tried as it is in the project's repository. */
-  local: z.object({ branch: z.string().regex(/^[A-Za-z0-9._/-]{1,255}$/), space: z.string().max(200) }).optional(),
+  /**
+   * The space's own checkout, run in place. Only the space is taken from the page: which folder that is, and its
+   * branch, the server asks the host (`checkouts.list`), never the page.
+   */
+  local: z
+    .object({ space: z.string().max(200).default(''), ids: z.array(z.string().regex(SPACE_ID)).max(LIMITS.SPACE_DEPTH) })
+    .transform(({ space, ids }) => ({ space, ids }))
+    .optional(),
 }).refine((one) => (one.local ? true : one.number > 0 && one.repo !== '' && one.host !== ''), { message: 'a change names its repository and number' })
 
 /** What `read_try` says: plain text, one block per kehikko. */

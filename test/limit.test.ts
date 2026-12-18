@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { branchTarget } from '../engine/refs.ts'
 import { change, cleared, computer, git, tried } from './computer.ts'
 
 /**
@@ -127,47 +126,5 @@ describe('one Try it has no record of', () => {
     await tries(here, 9)
     expect(there(here, 5, 7, 8, 9)).toEqual([5, 8, 9])
     expect(here.said).toHaveLength(2)
-  })
-})
-
-describe('a space’s own branch', () => {
-  const mine = branchTarget('space/auth', 'Auth')
-  async function branch(here: Here) {
-    git(here.top, 'branch', 'space/auth')
-    await here.tries.try(here.top, 'main', mine)
-    expect(here.tries.state(here.key)).toMatchObject({ phase: 'running', why: null })
-    await here.tries.settled()
-    return join(`${here.top}-worktrees.noindex`, 'try-br-space-auth')
-  }
-
-  test('its worktree is recorded too: pushed out like another, the branch stays, and the tracker is never asked of it', async () => {
-    const here = computer()
-    const dir = await branch(here)
-    const asked: unknown[] = []
-    here.tracker.answer = async (some) => (asked.push(some), null)
-    here.tries.reread(here.top)
-    await tries(here, 7)
-    await tries(here, 8)
-    expect(existsSync(dir)).toBe(false)
-    expect(git(here.top, 'rev-parse', '--verify', 'refs/heads/space/auth')).not.toBe('')
-    expect(asked).toEqual([])
-    expect(here.said).toEqual(['Auth: branch space/auth was tried longest ago, so its worktree was removed to make room. Try makes it again.'])
-  })
-
-  test('a Try of it pressed while it is being removed waits, and makes it again', async () => {
-    const here = computer()
-    const dir = await branch(here)
-    await tries(here, 7)
-    here.push(8, 'eight')
-    const removing = here.hold((line) => line.includes('worktree remove'))
-    const third = here.tries.try(here.top, 'main', change(8))
-    await removing.reached
-    const again = here.tries.try(here.top, 'other', mine)
-    await Bun.sleep(30)
-    removing.open()
-    await Promise.all([third, again])
-    await here.tries.settled()
-    expect(here.tries.state(`${here.top}\u0000other`)).toMatchObject({ phase: 'running', why: null })
-    expect(existsSync(dir)).toBe(true)
   })
 })

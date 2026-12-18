@@ -95,20 +95,6 @@ describe('the page', () => {
     expect(page.getByText('#3 Change 3')).toBeTruthy()
   })
 
-  test('nothing picked and the space works on a branch: Try tries that branch', async () => {
-    const { host, headers } = makeHost([], [], [row('gh#3', 3)], 'space/auth')
-    const { server, posted } = makeServer()
-    const press = { current: (_item: string, _value: unknown): string | void => undefined }
-    const page = render(<Screen host={host} server={server} pressRef={press} />)
-    await settle()
-    expect(page.getByText(/Try tries this space.s branch, space\/auth/)).toBeTruthy()
-    const last = headers.at(-1) as { id: string; disabled?: string | null }[]
-    expect(last.find((one) => one.id === 'try')!.disabled).toBeNull()
-    act(() => void press.current('try', undefined))
-    await settle()
-    expect(posted[0]).toMatchObject({ path: 'api/try', body: { change: { local: { branch: 'space/auth' } } } })
-  })
-
   test('a long change title is cut with an ellipsis and whole in its tooltip', async () => {
     const long = { ...row('gh#4', 4), title: 'A title long enough that it never fits in a narrow container at all, however it is drawn' }
     const { host } = makeHost(['gh#4', 'gh#7'], [long, row('gh#7', 7)])

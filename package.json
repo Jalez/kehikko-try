@@ -1,6 +1,6 @@
 {
   "name": "kehikko-try",
-  "version": "0.9.2",
+  "version": "0.10.0",
   "private": true,
   "type": "module",
   "description": "Try it, a Kehikot module: see the app as the picked pull or merge request has it, in its own worktree, on scratch data, on ports leased from the Queue.",
@@ -13,7 +13,8 @@
     "typecheck": "tsc --noEmit",
     "check:door": "kehikot-check-door",
     "check:parts": "kehikot-check-parts",
-    "check:serving": "kehikot-check-serving"
+    "check:serving": "kehikot-check-serving",
+    "behaviour:doc": "BEHAVIOUR_COLLECT=1 bun test behaviour"
   },
   "dependencies": {
     "@radix-ui/react-dropdown-menu": "^2.1.24",

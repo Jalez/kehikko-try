@@ -4,7 +4,7 @@ import { trackerReadingResult, type TrackerRow } from 'kehikot-module-protocol'
 import { ask, follow } from 'kehikot-module-protocol/client'
 import { Cover, coverFor, useServerStanding } from 'kehikot-module-protocol/client/react'
 
-import { branchTarget, changeOf, keyOf, moved, pickOf, type Change, type Choice } from '../engine/refs.ts'
+import { changeOf, hereTarget, keyOf, moved, pickOf, type Change, type Choice } from '../engine/refs.ts'
 import { TOP_LEVEL, aboutOf, foldBody, foldCommits, type About, type AboutCommit } from '../engine/about.ts'
 import { evidenceOf, lookSaid } from '../engine/evidence.ts'
 import { fileLocation, hunkLocation, hunkSaid, locateSaid, type Hunk, type LocateAnswer } from '../engine/locations.ts'
@@ -158,12 +158,28 @@ function useReread(server: Server, place: Place | null, trackerAt: string | null
 
 export function App() {
   const pressRef = useRef<(item: string, value: unknown, pass?: string) => string | void>(() => undefined)
+  /* The host's pass for the person showing this container, when it sends one with `kehikot.visible`: a run that
+     starts because they showed it leases as theirs. Spent by the first start; gone when the page is hidden. */
+  const shownPass = useRef<string | null>(null)
   /* `pass`: the host's proof that the person pressed with their own click (protocol 2.170.0); handed on with a Try. */
-  const host = useKehikot({ onPress: ({ item, value, pass }) => pressRef.current(item, value, pass) })
-  return <Screen host={host} server={realServer} pressRef={pressRef} />
+  const host = useKehikot({
+    onPress: ({ item, value, pass }) => pressRef.current(item, value, pass),
+    onVisible: (visible: boolean, pass?: unknown) => void (shownPass.current = visible && typeof pass === 'string' ? pass : null),
+  })
+  return <Screen host={host} server={realServer} pressRef={pressRef} shownPass={shownPass} />
 }
 
-export function Screen({ host, server, pressRef }: { host: Host; server: Server; pressRef?: { current: (item: string, value: unknown, pass?: string) => string | void } }) {
+export function Screen({
+  host,
+  server,
+  pressRef,
+  shownPass,
+}: {
+  host: Host
+  server: Server
+  pressRef?: { current: (item: string, value: unknown, pass?: string) => string | void }
+  shownPass?: { current: string | null }
+}) {
   const standing = useServerStanding()
   const cover = coverFor({ ...host, server: standing }, { project: true })
   const { choice, rows } = useChoice(host)
@@ -184,9 +200,11 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
   const selectionKey = host.selection.join('\n')
   useEffect(() => setChosen(null), [selectionKey])
 
-  /* Nothing picked, and the space works on a branch (2.166.0): that branch, unless the person chose a change it holds. */
-  const branch = useMemo(() => (choice.kind === 'none' && host.spaceBranch ? branchTarget(host.spaceBranch, host.spaceName) : null), [choice.kind, host.spaceBranch, host.spaceName])
-  const target: Change | null = choice.kind === 'one' ? choice.change : (chosen ?? branch)
+  /* Nothing picked: the space's own checkout, run in place (its worktree, else the project folder), unless the person
+     chose a change it holds. The server says which once it has looked; until then, the guess from the space's branch. */
+  const guess = useMemo(() => (choice.kind === 'none' && host.projectPath ? hereTarget(host.space, host.spaceName, host.spaceBranch) : null), [choice.kind, host.projectPath, host.space, host.spaceName, host.spaceBranch])
+  const here = guess && state.change?.local && keyOf(state.change) === keyOf(guess) ? state.change : guess
+  const target: Change | null = choice.kind === 'one' ? choice.change : (chosen ?? here)
   const showing = target ?? state.change ?? null
   const detailed = useDetail(host, showing)
   const about = useMemo(() => aboutOf(detailed), [detailed])
@@ -278,6 +296,28 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
   )
   if (pressRef) pressRef.current = press
 
+  /* With no change picked, the space's own checkout starts by itself when the person shows the container: once per
+     showing, and again when a pick is cleared back to it. Never on a timer, and never over what already runs it: a
+     Stop holds until the container is shown again. A picked change still starts only on Try. */
+  const showings = useRef(0)
+  const wasVisible = useRef(false)
+  if (host.visible && !wasVisible.current) showings.current += 1
+  wasVisible.current = host.visible
+  const startedFor = useRef<string | null>(null)
+  const hereKey = target?.local ? `${showings.current}|${keyOf(target)}` : null
+  useEffect(() => {
+    /* A change picked: the space's checkout starts again once the pick is cleared back to it. */
+    if (hereKey === null) startedFor.current = null
+    if (!host.visible || !place || !target?.local || hereKey === null || startedFor.current === hereKey) return
+    startedFor.current = hereKey
+    const same = state.change?.local && keyOf(state.change) === keyOf(target)
+    if (same && (BUSY.includes(state.phase) || state.phase === 'running' || state.phase === 'needs-recipe')) return
+    const pass = shownPass?.current ?? null
+    if (shownPass) shownPass.current = null
+    void act('api/try', { change: target, ...(pass ? { personPass: pass } : {}) })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- on a showing or a target, never on the state
+  }, [hereKey, host.visible, place])
+
   const items = useMemo(() => headerItems({ state, target, noTarget, concerned }), [state, target, noTarget, concerned])
   const { header } = host
   useEffect(() => header(items), [header, items])
@@ -315,7 +355,7 @@ export function Screen({ host, server, pressRef }: { host: Host; server: Server;
 
             <Starting state={state} now={now} />
 
-            <Offer choice={choice} chosen={chosen} branch={branch} onChoose={setChosen} />
+            <Offer choice={choice} chosen={chosen} here={here} onChoose={setChosen} />
 
             {about && evidence ? <LookPanel key={about.ref} evidence={evidence} changeRef={about.ref} title={about.title} host={host} /> : null}
 
@@ -532,21 +572,26 @@ function Commits({ commits, total, beyond }: { commits: AboutCommit[]; total: nu
 }
 
 /** Several picked, or none: say so and offer them, never guess one. */
-function Offer({ choice, chosen, branch, onChoose }: { choice: Choice; chosen: Change | null; branch: Change | null; onChoose(change: Change | null): void }) {
+function Offer({ choice, chosen, here, onChoose }: { choice: Choice; chosen: Change | null; here: Change | null; onChoose(change: Change | null): void }) {
   if (choice.kind === 'one') return null
   const nothing = choice.kind === 'none' && choice.issues > 0 ? 'What is picked is not a pull or merge request. ' : 'Nothing is picked. '
   const said =
     choice.kind === 'several'
       ? 'Several pull or merge requests are picked. Choose the one to try:'
-      : branch
-        ? `${nothing}Try tries this space's branch, ${branch.local!.branch}${choice.offer.length > 0 ? ', or choose a change it holds:' : '.'}`
+      : here
+        ? `${nothing}${choice.offer.length > 0 ? 'Try it runs this, or choose a change the space holds:' : 'Try it runs this:'}`
         : choice.offer.length > 0
           ? `${nothing}Choose one this space holds:`
           : 'Pick one pull or merge request on the kehikko, in any module that lists them.'
   return (
     <section className="flex flex-col gap-1" aria-label="Choose a change">
       <p className="text-muted-foreground">{said}</p>
-      {branch && choice.offer.length > 0 ? <Choose change={branch} on={chosen === null} onChoose={() => onChoose(null)} /> : null}
+      {here && choice.offer.length === 0 ? (
+        <p className="break-words" data-here>
+          {changeSaid(here)}.
+        </p>
+      ) : null}
+      {here && choice.offer.length > 0 ? <Choose change={here} on={chosen === null} onChoose={() => onChoose(null)} /> : null}
       {choice.offer.slice(0, 12).map((change) => (
         <Choose key={keyOf(change)} change={change} on={chosen !== null && keyOf(chosen) === keyOf(change)} onChoose={() => onChoose(change)} />
       ))}

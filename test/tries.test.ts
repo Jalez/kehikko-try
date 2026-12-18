@@ -262,32 +262,6 @@ describe('a try', () => {
   })
 })
 
-describe('the space’s own branch (protocol 2.166.0)', () => {
-  test('tried as it is in the repository: nothing fetched, its own worktree, kept warm like a change', async () => {
-    const { branchTarget } = await import('../engine/refs.ts')
-    const computer = fake()
-    const { tries } = engine(computer)
-    await tries.try(TOP, 'main', branchTarget('space/auth', 'Auth'))
-    await tries.settled()
-    const state = tries.state(KEY)
-    expect(state.phase).toBe('running')
-    expect(state.sha).toBe('d'.repeat(40))
-    const git = computer.ran.filter((one) => one.argv[0] === 'git').map((one) => one.argv.slice(1).join(' '))
-    expect(git.some((line) => line.startsWith('fetch'))).toBe(false)
-    expect(git).toContain(`worktree add --quiet --detach ${TOP}-worktrees.noindex/try-br-space-auth ${'d'.repeat(40)}`)
-    expect(state.warm).toEqual(['try-br-space-auth'])
-  })
-
-  test('a branch that is not there fails with why', async () => {
-    const { branchTarget } = await import('../engine/refs.ts')
-    const computer = fake()
-    const { tries } = engine(computer)
-    await tries.try(TOP, 'main', branchTarget('space/gone', 'Gone'))
-    expect(tries.state(KEY).phase).toBe('failed')
-    expect(tries.state(KEY).why).toContain('There is no branch space/gone')
-  })
-})
-
 describe('the starting phase, live (Jalez/kehikko#773)', () => {
   test('every step is in the steps and the log as it happens, install output line by line, and the plan is known once the recipe is', async () => {
     const computer = fake()
