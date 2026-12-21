@@ -1,8 +1,15 @@
 # Written by `bun run behaviour:doc` from behaviour/space-worktree.behaviour.test.tsx. Do not edit: change a scenario and write it again.
 
-Feature: Try it runs the space’s own worktree when nothing is picked
+Feature: Trying a picked change or the space’s own worktree
   With no pull or merge request picked, Try it shows the app as the space’s own worktree has it, run where it is, on scratch data and a port of its own.
   At Root, and in a space that has no worktree, that is the project folder. One plain line says which.
+
+  @UC-TRY-1
+  Scenario: Trying a picked pull request leaves both local copies alone
+    Given pull request #7 changes the app to say “preview”
+    When I show Try it in Auth with #7 picked and press Try
+    Then the running app answers “preview” from #7
+    And the project still says “main” and the space’s worktree still says “auth”
 
   @UC-TRY-2
   Scenario Outline: Showing Try it with nothing picked starts the app from <where>
