@@ -69,8 +69,24 @@ class TryWorld implements World {
   selection: string[] = []
   visible = false
   /* The real computer, with Try it's machine-level store and scratch inside this world's folder. */
+  press = { current: (_item: string, _value: unknown): string | void => 'The header is not ready.' }
+  remote = join(this.root, 'upstream')
+  system = realSystem()
   tries = new Tries({
-    system: { ...realSystem(), answers: async (url: string) => (await read(url)) !== null, scratchBase: join(this.root, 'scratch'), env: { ...realSystem().env, KEHIKOT_TRY_DIR: join(this.root, 'machine') } },
+    system: {
+      ...this.system,
+      // Only the address is a stand-in. Git fetches the actual pull ref from the local upstream.
+      run: async (argv, options) => {
+        if (argv[0] === 'git' && argv.includes('remote') && options.cwd === this.project) {
+          const result = await this.system.run(argv, options)
+          return { ...result, out: result.out.replaceAll(this.remote, 'git@github.com:owner/app.git') }
+        }
+        return this.system.run(argv, options)
+      },
+      answers: async (url: string) => (await read(url)) !== null,
+      scratchBase: join(this.root, 'scratch'),
+      env: { ...this.system.env, KEHIKOT_TRY_DIR: join(this.root, 'machine') },
+    },
     queue: async () => null,
     checkouts: checkoutsOf,
     changed: tell,
@@ -163,7 +179,7 @@ class TryWorld implements World {
   #server: Server | null = null
   async draw(): Promise<void> {
     this.#server ??= this.server()
-    const screen = <Screen host={this.host()} server={this.#server} shownPass={this.shownPass} />
+    const screen = <Screen pressRef={this.press} host={this.host()} server={this.#server} shownPass={this.shownPass} />
     await act(async () => {
       if (this.#page) this.#page.rerender(screen)
       else this.#page = render(screen)
@@ -232,7 +248,7 @@ const runningAuth = given<TryWorld>('Try it runs the app from the Auth space’s
 const changes = (w: TryWorld) => git(w.project, 'status', '--porcelain', '--untracked-files=all')
 
 feature<TryWorld>({
-  title: 'Try it runs the space’s own worktree when nothing is picked',
+  title: 'Trying a picked change or the space’s own worktree',
   about: [
     'With no pull or merge request picked, Try it shows the app as the space’s own worktree has it, run where it is, on scratch data and a port of its own.',
     'At Root, and in a space that has no worktree, that is the project folder. One plain line says which.',
@@ -240,6 +256,37 @@ feature<TryWorld>({
   file: 'space-worktree',
   world,
   scenarios: [
+    scenario('Trying a picked pull request leaves both local copies alone', { covers: ['UC-TRY-1'] }, [
+      given('pull request #7 changes the app to say “preview”', w => {
+        git(w.root, 'clone', '-q', w.project, w.remote)
+        writeFileSync(join(w.remote, 'page.txt'), 'preview\n')
+        git(w.remote, 'commit', '-qam', 'preview')
+        git(w.remote, 'update-ref', 'refs/pull/7/head', 'HEAD')
+        git(w.project, 'remote', 'add', 'origin', w.remote)
+      }),
+      when('I show Try it in Auth with #7 picked and press Try', async w => {
+        w.selection = ['gh#7']
+        await show(w, 'Auth')
+        await w.draw()
+        if (w.started.length) throw new Error('Try started before my press.')
+        await act(async () => {
+          const why = w.press.current('try', null)
+          if (why) throw new Error(why)
+        })
+      }),
+      then('the running app answers “preview” from #7', async w => {
+        const said = await w.page()
+        if (said !== 'preview' || w.started.length !== 1 || (await w.until('running')).change?.ref !== 'gh#7') {
+          throw new Error(`The app answered "${said}" after ${JSON.stringify(w.started)}.`)
+        }
+      }),
+      and('the project still says “main” and the space’s worktree still says “auth”', w => {
+        for (const [dir, expected] of [[w.project, 'main'], [w.worktree, 'auth']] as const) {
+          const actual = readFileSync(join(dir, 'page.txt'), 'utf8').trim()
+          if (actual !== expected) throw new Error(`${dir} says "${actual}".`)
+        }
+      }),
+    ]),
     scenario(
       'Showing Try it with nothing picked starts the app from <where>',
       {

@@ -72,11 +72,14 @@ export const realServer: Server = {
 }
 
 /** The picked changes and, when none is, the open changes the space holds, read from the host's tracker reading. */
-function useChoice(host: Host): { choice: Choice; rows: readonly TrackerRow[] } {
+function useChoice(host: Host): { pendingPick: boolean; choice: Choice; rows: readonly TrackerRow[] } {
   const [rows, setRows] = useState<readonly TrackerRow[]>([])
   const [held, setHeld] = useState<readonly TrackerRow[]>([])
   const { request, selection, space, trackerAt, projectPath } = host
   const refs = selection.join('\n')
+  // An empty row list can also mean the tracker has not answered the current pick yet.
+  const [resolved, setResolved] = useState<{ projectPath: string; refs: string } | null>(null)
+  const pendingPick = !!refs && (resolved?.projectPath !== projectPath || resolved?.refs !== refs)
   useEffect(() => {
     if (!projectPath) return
     let current = true
@@ -92,6 +95,7 @@ function useChoice(host: Host): { choice: Choice; rows: readonly TrackerRow[] } 
       const picked = refs ? await read({ refs: refs.split('\n').slice(0, 50) }) : []
       if (!current) return
       setRows(picked)
+      setResolved({ projectPath, refs })
       const changes = picked.filter((row) => row.kind === 'change')
       setHeld(changes.length === 0 ? await read({ space }) : [])
     })()
@@ -100,7 +104,7 @@ function useChoice(host: Host): { choice: Choice; rows: readonly TrackerRow[] } 
     }
   }, [request, refs, space, trackerAt, projectPath])
   const choice = useMemo(() => pickOf(selection, rows, held), [selection, rows, held])
-  return { choice, rows: [...rows, ...held] }
+  return { pendingPick, choice, rows: [...rows, ...held] }
 }
 
 /**
@@ -182,7 +186,7 @@ export function Screen({
 }) {
   const standing = useServerStanding()
   const cover = coverFor({ ...host, server: standing }, { project: true })
-  const { choice, rows } = useChoice(host)
+  const { pendingPick, choice, rows } = useChoice(host)
   const [state, setState] = useState<TryState>(IDLE)
   const [chosen, setChosen] = useState<Change | null>(null)
   const [said, setSaid] = useState<string | null>(null)
@@ -202,7 +206,7 @@ export function Screen({
 
   /* Nothing picked: the space's own checkout, run in place (its worktree, else the project folder), unless the person
      chose a change it holds. The server says which once it has looked; until then, the guess from the space's branch. */
-  const guess = useMemo(() => (choice.kind === 'none' && host.projectPath ? hereTarget(host.space, host.spaceName, host.spaceBranch) : null), [choice.kind, host.projectPath, host.space, host.spaceName, host.spaceBranch])
+  const guess = useMemo(() => (!pendingPick && choice.kind === 'none' && host.projectPath ? hereTarget(host.space, host.spaceName, host.spaceBranch) : null), [pendingPick, choice.kind, host.projectPath, host.space, host.spaceName, host.spaceBranch])
   const here = guess && state.change?.local && keyOf(state.change) === keyOf(guess) ? state.change : guess
   const target: Change | null = choice.kind === 'one' ? choice.change : (chosen ?? here)
   const showing = target ?? state.change ?? null
